@@ -1,59 +1,279 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import { api } from "./lib/api";
+  import {
+    cloneRequest,
+    hasRequestContent,
+    newBlankRequest,
+    suggestRequestName,
+  } from "./lib/requests";
+  import type { ApiRequest, RequestSummary, ResponseData } from "./lib/types";
+  import RequestEditor from "./lib/RequestEditor.svelte";
+  import ResponsePane from "./lib/ResponsePane.svelte";
+  import Sidebar from "./lib/Sidebar.svelte";
 
-  // Phase 1 spike: prove the frontend can call Rust over Tauri IPC.
-  // Replaced by the real request editor in phase 2.
-  let backendStatus = $state("calling Rust backend…");
+  const LAST_ACTIVE_KEY = "my-postman:lastActiveId";
+
+  let summaries = $state<RequestSummary[]>([]);
+  let activeRequest = $state<ApiRequest | null>(null);
+  let activeId = $state<string | null>(null);
+  let sending = $state(false);
+  let response = $state<ResponseData | null>(null);
+  let sendError = $state<string | null>(null);
+  let saveState = $state("Ready");
+  let bootError = $state<string | null>(null);
+  let sidebarCollapsed = $state(false);
+
+  const mode = $derived(activeId ? "named" : "scratch");
+  const editorKey = $derived(activeId ?? `scratch:${activeRequest?.id ?? "none"}`);
+
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // ----- loading / switching -----
+
+  function setActive(request: ApiRequest, id: string | null) {
+    activeRequest = request;
+    activeId = id;
+    response = null;
+    sendError = null;
+    saveState = id ? "Saved" : "Scratch (autosaved)";
+    try {
+      if (id) localStorage.setItem(LAST_ACTIVE_KEY, id);
+      else localStorage.removeItem(LAST_ACTIVE_KEY);
+    } catch {
+      // localStorage unavailable (rare) — just don't restore next launch.
+    }
+  }
+
+  async function refreshSummaries() {
+    summaries = await api.listRequests();
+  }
+
+  async function loadNamed(id: string) {
+    const request = await api.loadRequest(id);
+    setActive(request, id);
+  }
 
   onMount(async () => {
     try {
-      backendStatus = await invoke<string>("ping");
-    } catch {
-      backendStatus = "not running inside Tauri (browser-only preview?)";
+      await refreshSummaries();
+      let lastId: string | null = null;
+      try {
+        lastId = localStorage.getItem(LAST_ACTIVE_KEY);
+      } catch {
+        /* ignore */
+      }
+      if (lastId && summaries.some((s) => s.id === lastId)) {
+        await loadNamed(lastId);
+        return;
+      }
+      if (summaries[0]) {
+        await loadNamed(summaries[0].id);
+        return;
+      }
+      const scratch = await api.loadScratch();
+      setActive(scratch ?? newBlankRequest(), null);
+    } catch (e) {
+      bootError = `Could not load your requests: ${String(e)}`;
     }
+  });
+
+  async function selectNamed(id: string) {
+    if (id === activeId) return;
+    await flushAutosave();
+    try {
+      await loadNamed(id);
+    } catch (e) {
+      sendError = String(e);
+    }
+  }
+
+  async function newRequest() {
+    if (
+      !activeId &&
+      activeRequest &&
+      hasRequestContent(activeRequest) &&
+      !confirm("Discard the current scratch request and start a new one?")
+    ) {
+      return;
+    }
+    await flushAutosave();
+    const blank = newBlankRequest();
+    try {
+      await api.saveScratch(blank);
+    } catch {
+      // Non-fatal: the next autosave will persist it.
+    }
+    setActive(blank, null);
+  }
+
+  async function deleteNamed(id: string) {
+    try {
+      await api.deleteRequest(id);
+      await refreshSummaries();
+      if (activeId === id) {
+        const scratch = await api.loadScratch().catch(() => null);
+        setActive(scratch ?? newBlankRequest(), null);
+      }
+    } catch (e) {
+      sendError = String(e);
+    }
+  }
+
+  // ----- autosave -----
+
+  function handleEditorChange() {
+    saveState = "Saving soon…";
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void autosaveNow(), 600);
+  }
+
+  async function autosaveNow() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    if (!activeRequest) return;
+    const snapshot = cloneRequest(activeRequest);
+    try {
+      if (activeId) {
+        await api.saveRequest(snapshot);
+        await refreshSummaries();
+        saveState = "Saved";
+      } else {
+        await api.saveScratch(snapshot);
+        saveState = "Scratch (autosaved)";
+      }
+    } catch (e) {
+      saveState = `Save failed: ${String(e)}`;
+    }
+  }
+
+  async function flushAutosave() {
+    if (saveTimer !== undefined) await autosaveNow();
+  }
+
+  // ----- save as / send -----
+
+  async function saveAs(name: string) {
+    if (!activeRequest || activeId) return;
+    const request = cloneRequest(activeRequest);
+    request.name = name.trim() || suggestRequestName(request);
+    try {
+      await api.saveRequest(request);
+      await api.clearScratch();
+      await refreshSummaries();
+      setActive(request, request.id);
+    } catch (e) {
+      sendError = String(e);
+    }
+  }
+
+  async function send() {
+    if (sending || !activeRequest) return;
+    await flushAutosave();
+    sending = true;
+    sendError = null;
+    try {
+      response = await api.sendRequest(cloneRequest(activeRequest));
+    } catch (e) {
+      response = null;
+      sendError = String(e).replace(/^Error:\s*/, "");
+    } finally {
+      sending = false;
+    }
+  }
+
+  // Ctrl/Cmd+Enter sends from anywhere in the window.
+  $effect(() => {
+    function onKeydown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        void send();
+      }
+    }
+    window.addEventListener("keydown", onKeydown);
+    return () => window.removeEventListener("keydown", onKeydown);
   });
 </script>
 
-<main>
-  <h1>My Postman</h1>
-  <p class="tagline">A simple, comfortable HTTP client — codename <code>my_postman</code>.</p>
-  <p class="status">Backend: <span>{backendStatus}</span></p>
-  <p class="phase">Phase 1 skeleton. The request editor arrives in phase 2.</p>
-</main>
+<div class="shell">
+  {#if sidebarCollapsed}
+    <div class="rail">
+      <button type="button" onclick={() => (sidebarCollapsed = false)} title="Show sidebar">»</button>
+      <button type="button" onclick={() => void newRequest()} title="New request">＋</button>
+    </div>
+  {:else}
+    <Sidebar
+      {summaries}
+      {activeId}
+      activeIsScratch={mode === "scratch"}
+      onSelect={(id) => void selectNamed(id)}
+      onNew={() => void newRequest()}
+      onDelete={(id) => void deleteNamed(id)}
+      onToggleCollapse={() => (sidebarCollapsed = true)}
+    />
+  {/if}
+
+  <main class="main">
+    {#if bootError}
+      <div class="boot-error">
+        <h1>My Postman</h1>
+        <p>{bootError}</p>
+      </div>
+    {:else if activeRequest}
+      {#key editorKey}
+        <RequestEditor
+          bind:request={activeRequest}
+          {mode}
+          {sending}
+          {saveState}
+          onchange={handleEditorChange}
+          onSend={() => void send()}
+          onSaveAs={(name) => void saveAs(name)}
+        >
+          {#snippet responsePane()}
+            <ResponsePane {response} error={sendError} loading={sending} />
+          {/snippet}
+        </RequestEditor>
+      {/key}
+    {/if}
+  </main>
+</div>
 
 <style>
-  :root {
-    color-scheme: light dark;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  .shell {
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
   }
 
-  main {
-    min-height: 100vh;
-    display: grid;
-    place-content: center;
-    justify-items: center;
-    gap: 0.5rem;
+  .rail {
+    width: 3rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.6rem 0.3rem;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+  }
+
+  .rail button {
+    width: 2.2rem;
+    padding: 0.35rem 0;
+  }
+
+  .main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .boot-error {
+    margin: auto;
     text-align: center;
     padding: 2rem;
-  }
-
-  h1 {
-    font-size: 2.5rem;
-    margin: 0;
-  }
-
-  .tagline,
-  .phase {
-    opacity: 0.75;
-    margin: 0;
-  }
-
-  .status {
-    margin: 1rem 0 0;
-  }
-
-  .status span {
-    font-family: ui-monospace, monospace;
   }
 </style>
