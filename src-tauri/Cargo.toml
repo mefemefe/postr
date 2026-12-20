@@ -1,0 +1,27 @@
+[package]
+name = "my-postman"
+version = "0.1.0"
+description = "A simple, comfortable local HTTP client (codename: my_postman)"
+authors = ["my_postman contributors"]
+edition = "2024"
+license = "MIT"
+
+[lib]
+# The `_lib` suffix avoids a lib/bin name clash that only bites on Windows.
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+name = "my_postman_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+# See more keys and their definitions at https://tauri.app/develop/calling-rust/
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
