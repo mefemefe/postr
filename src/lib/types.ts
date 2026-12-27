@@ -52,6 +52,11 @@ export interface RequestSummary {
   url: string;
 }
 
+export interface Variable {
+  key: string;
+  value: string;
+}
+
 export interface ResponseData {
   status: number;
   headers: KvEntry[];
@@ -61,4 +66,12 @@ export interface ResponseData {
   bodyBase64: string | null;
   contentType: string | null;
   tooLarge: boolean;
+}
+
+/** A sent request as kept in history.json (request is unsubstituted). */
+export interface HistoryEntry {
+  id: string;
+  timestampMs: number;
+  request: ApiRequest;
+  response: ResponseData;
 }

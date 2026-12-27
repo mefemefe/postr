@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ResponseData } from "./types";
+  import { statusTone } from "./requests";
 
   let {
     response,
@@ -30,13 +31,7 @@
     view === "pretty" && prettyText !== null ? prettyText : (response?.bodyText ?? ""),
   );
 
-  const statusClass = $derived.by(() => {
-    if (!response) return "";
-    if (response.status >= 500) return "s5xx";
-    if (response.status >= 400) return "s4xx";
-    if (response.status >= 300) return "s3xx";
-    return "s2xx";
-  });
+  const statusClass = $derived(response ? statusTone(response.status) : "");
 
   function formatBytes(size: number): string {
     if (size < 1024) return `${size} B`;

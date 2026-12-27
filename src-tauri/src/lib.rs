@@ -1,3 +1,4 @@
+mod curl;
 mod http_client;
 mod models;
 mod storage;
@@ -13,6 +14,13 @@ pub fn run() {
             storage::load_scratch,
             storage::save_scratch,
             storage::clear_scratch,
+            storage::load_variables,
+            storage::save_variables,
+            storage::load_history,
+            storage::append_history,
+            storage::clear_history,
+            curl::parse_curl,
+            curl::generate_curl,
             http_client::send_request,
         ])
         .run(tauri::generate_context!())

@@ -24,6 +24,14 @@ export function newBlankRequest(): ApiRequest {
   };
 }
 
+/** Colour tone class for an HTTP status code (shared by response pane + history). */
+export function statusTone(status: number): string {
+  if (status >= 500) return "s5xx";
+  if (status >= 400) return "s4xx";
+  if (status >= 300) return "s3xx";
+  return "s2xx";
+}
+
 /** JSON deep clone — safe on Svelte $state proxies, unlike structuredClone. */
 export function cloneRequest<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;

@@ -6,22 +6,37 @@ use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::multipart::{Form, Part};
 
-use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, ResponseData};
+use tauri::AppHandle;
+
+use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, ResponseData, Variable};
 
 /// Bodies larger than this are reported as `too_large` instead of previewed.
 const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 10;
 
+/// Command entry point: resolve `{{variables}}` against the saved flat
+/// variable list, then execute. Substitution happens on a copy, so the
+/// caller's (and history's) request keeps its `{{placeholders}}`.
 #[tauri::command]
-pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
+pub async fn send_request(app: AppHandle, request: ApiRequest) -> Result<ResponseData, String> {
+    let variables = crate::storage::load_variables(app).unwrap_or_else(|e| {
+        eprintln!("send: could not load variables, continuing without them: {e}");
+        Vec::new()
+    });
+    let mut resolved = request;
+    apply_variables(&mut resolved, &variables);
+    execute_request(&resolved).await
+}
+
+pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData, String> {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
         .build()
         .map_err(|e| format!("could not create HTTP client: {e}"))?;
 
-    let built = build_request(&client, &request)?;
+    let built = build_request(&client, request)?;
 
     // Stage logging (visible in the `tauri dev` terminal) so a stuck send
     // shows exactly where it stopped. Method + URL only — never headers/body.
@@ -75,6 +90,71 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
         content_type,
         too_large,
     })
+}
+
+/// Replace `{{key}}` / `{{ key }}` placeholders everywhere a request can
+/// carry text. Unknown placeholders are left literal so the server (and
+/// the user) can see what was sent. File contents are never substituted.
+fn apply_variables(request: &mut ApiRequest, variables: &[Variable]) {
+    /// One scan of the text: every `{{ … }}` span is replaced at most once,
+    /// and inserted values are emitted verbatim — never rescanned. So a
+    /// value containing `{{other}}` stays literal, chained values can't
+    /// loop, and the result never depends on the variable-list order.
+    fn sub(text: &str, variables: &[Variable]) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find("{{") {
+            out.push_str(&rest[..open]);
+            rest = &rest[open + 2..];
+            let Some(close) = rest.find("}}") else {
+                // Unterminated placeholder: emit the remainder literally.
+                out.push_str("{{");
+                out.push_str(rest);
+                return out;
+            };
+            let inner = &rest[..close];
+            rest = &rest[close + 2..];
+            let key = inner.trim();
+            match variables
+                .iter()
+                .find(|v| !v.key.is_empty() && v.key == key)
+                .map(|v| v.value.as_str())
+            {
+                Some(value) => out.push_str(value),
+                // Unknown placeholder: keep it exactly as written.
+                None => {
+                    out.push_str("{{");
+                    out.push_str(inner);
+                    out.push_str("}}");
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    request.url = sub(&request.url, variables);
+    for entry in request.params.iter_mut() {
+        entry.key = sub(&entry.key, variables);
+        entry.value = sub(&entry.value, variables);
+    }
+    for entry in request.headers.iter_mut() {
+        entry.key = sub(&entry.key, variables);
+        entry.value = sub(&entry.value, variables);
+    }
+    request.body.content = sub(&request.body.content, variables);
+    for entry in request.body.fields.iter_mut() {
+        entry.key = sub(&entry.key, variables);
+        entry.value = sub(&entry.value, variables);
+    }
+    for field in request.body.multipart_fields.iter_mut() {
+        field.key = sub(&field.key, variables);
+        field.value = sub(&field.value, variables);
+        field.file_name = sub(&field.file_name, variables);
+    }
+    request.auth.token = sub(&request.auth.token, variables);
+    request.auth.username = sub(&request.auth.username, variables);
+    request.auth.password = sub(&request.auth.password, variables);
 }
 
 /// Decode a response body for preview: UTF-8 when valid; for textual
@@ -568,7 +648,7 @@ mod tests {
             ..Default::default()
         };
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         server.verify().await;
         assert_eq!(response.status, 201);
@@ -607,7 +687,7 @@ mod tests {
             request.method = "GET".to_string();
             request.url = format!("{}{request_path}", server.uri());
 
-            let response = send_request(request).await.unwrap();
+            let response = execute_request(&request).await.unwrap();
 
             assert_eq!(response.status, status);
             assert_eq!(response.body_text.as_deref(), Some("oops"));
@@ -633,7 +713,7 @@ mod tests {
         request.method = "GET".to_string();
         request.url = format!("{}/empty", server.uri());
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         assert_eq!(response.status, 200);
         assert_eq!(response.body_text.as_deref(), Some(""));
@@ -660,7 +740,7 @@ mod tests {
         request.method = "GET".to_string();
         request.url = format!("{}/redirect", server.uri());
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         server.verify().await;
         assert_eq!(response.status, 200);
@@ -686,7 +766,7 @@ mod tests {
         request.method = "GET".to_string();
         request.url = format!("{}/bin", server.uri());
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         assert_eq!(response.body_text, None);
         assert_eq!(response.body_base64.as_deref(), Some("6QD/"));
@@ -716,7 +796,7 @@ mod tests {
             ..Default::default()
         };
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         server.verify().await;
         assert_eq!(response.status, 200);
@@ -762,7 +842,7 @@ mod tests {
             ..Default::default()
         };
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         server.verify().await;
         assert_eq!(response.status, 200);
@@ -803,7 +883,7 @@ mod tests {
             ..Default::default()
         };
 
-        let response = send_request(request).await.unwrap();
+        let response = execute_request(&request).await.unwrap();
 
         assert_eq!(response.status, 200);
         let received = server
@@ -825,7 +905,7 @@ mod tests {
         request.method = "GET".to_string();
         request.url = format!("http://127.0.0.1:{port}/");
 
-        let err = send_request(request).await.unwrap_err();
+        let err = execute_request(&request).await.unwrap_err();
         assert!(err.contains("request failed"), "unexpected error: {err}");
     }
 
@@ -913,11 +993,244 @@ mod tests {
     }
 
     #[test]
+    fn variables_substitute_everywhere_and_unknown_keys_stay_literal() {
+        let mut request = sample_request();
+        request.url = "{{baseUrl}}/users/{{ userId }}".to_string();
+        request.headers = vec![KvEntry {
+            key: "Authorization".to_string(),
+            value: "Bearer {{token}}".to_string(),
+            enabled: true,
+        }];
+        request.body = RequestBody {
+            kind: BodyKind::Json,
+            content: "{\"by\":\"{{token}}\"}".to_string(),
+            ..Default::default()
+        };
+        request.auth = RequestAuth {
+            kind: AuthKind::Bearer,
+            token: "{{token}}".to_string(),
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: "baseUrl".to_string(),
+                    value: "https://api.example.com".to_string(),
+                },
+                Variable {
+                    key: "token".to_string(),
+                    value: "s3cret".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(request.url, "https://api.example.com/users/{{ userId }}");
+        assert_eq!(request.headers[0].value, "Bearer s3cret");
+        assert_eq!(request.body.content, "{\"by\":\"s3cret\"}");
+        assert_eq!(request.auth.token, "s3cret");
+    }
+
+    #[test]
     fn normalize_url_handles_ipv6_bare_localhost_and_blank() {
         assert_eq!(normalize_url("[::1]:8080/api"), "http://[::1]:8080/api");
         assert_eq!(normalize_url("localhost"), "http://localhost");
         assert_eq!(normalize_url("   "), "");
         // Already-schemed input is returned verbatim (case included).
         assert_eq!(normalize_url("HTTP://example.com"), "HTTP://example.com");
+    }
+
+    // -- variable substitution edge cases ----------------------------------------
+
+    #[test]
+    fn variables_substitute_param_and_multipart_metadata() {
+        let mut request = sample_request();
+        request.params = vec![kv("{{ p_key }}", "{{ p_value }}", true)];
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![
+                MultipartField {
+                    key: "{{mk}}".to_string(),
+                    value: "{{mv}}".to_string(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                MultipartField {
+                    key: "doc".to_string(),
+                    enabled: true,
+                    is_file: true,
+                    file_name: "{{fname}}".to_string(),
+                    content_base64: STANDARD.encode("{{token}}"),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: "p_key".to_string(),
+                    value: "page".to_string(),
+                },
+                Variable {
+                    key: "p_value".to_string(),
+                    value: "2".to_string(),
+                },
+                Variable {
+                    key: "mk".to_string(),
+                    value: "note".to_string(),
+                },
+                Variable {
+                    key: "mv".to_string(),
+                    value: "hi".to_string(),
+                },
+                Variable {
+                    key: "fname".to_string(),
+                    value: "notes.txt".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(request.params[0].key, "page");
+        assert_eq!(request.params[0].value, "2");
+        assert_eq!(request.body.multipart_fields[0].key, "note");
+        assert_eq!(request.body.multipart_fields[0].value, "hi");
+        assert_eq!(request.body.multipart_fields[1].file_name, "notes.txt");
+    }
+
+    /// Security-relevant invariant: a variable value must never leak into
+    /// (or be substituted through) uploaded file bytes.
+    #[test]
+    fn variables_never_substitute_file_contents() {
+        let mut request = sample_request();
+        let original = STANDARD.encode("{{token}}");
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![MultipartField {
+                key: "doc".to_string(),
+                value: String::new(),
+                enabled: true,
+                is_file: true,
+                file_name: "f.txt".to_string(),
+                content_base64: original.clone(),
+            }],
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[Variable {
+                key: "token".to_string(),
+                value: "s3cret".to_string(),
+            }],
+        );
+
+        assert_eq!(request.body.multipart_fields[0].content_base64, original);
+        assert_eq!(
+            STANDARD
+                .decode(&request.body.multipart_fields[0].content_base64)
+                .unwrap(),
+            b"{{token}}"
+        );
+    }
+
+    #[test]
+    fn variables_substitute_basic_auth_fields() {
+        let mut request = sample_request();
+        request.auth = RequestAuth {
+            kind: AuthKind::Basic,
+            username: "{{ user }}".to_string(),
+            password: "{{pass}}".to_string(),
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: "user".to_string(),
+                    value: "alice".to_string(),
+                },
+                Variable {
+                    key: "pass".to_string(),
+                    value: "s3cret".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(request.auth.username, "alice");
+        assert_eq!(request.auth.password, "s3cret");
+    }
+
+    #[test]
+    fn empty_key_variables_are_ignored() {
+        let mut request = sample_request();
+        request.url = "https://{{}}/x".to_string();
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: String::new(),
+                    value: "boom".to_string(),
+                },
+                Variable {
+                    key: "host".to_string(),
+                    value: "api.example.com".to_string(),
+                },
+            ],
+        );
+
+        // The empty-key variable must not rewrite `{{}}` into anything.
+        assert_eq!(request.url, "https://{{}}/x");
+    }
+
+    #[test]
+    fn self_referencing_variable_values_do_not_recurse() {
+        let mut request = sample_request();
+        request.url = "{{x}}".to_string();
+
+        apply_variables(
+            &mut request,
+            &[Variable {
+                key: "x".to_string(),
+                value: "{{x}}".to_string(),
+            }],
+        );
+
+        // Substitution never rescans inserted values, so the placeholder
+        // survives verbatim instead of looping.
+        assert_eq!(request.url, "{{x}}");
+    }
+
+    /// Substitution is single-pass: a value that contains a placeholder is
+    /// emitted verbatim, so the result never depends on the variable-list
+    /// order.
+    #[test]
+    fn substitution_is_order_independent_and_values_are_not_rescanned() {
+        let greeting = Variable {
+            key: "greeting".to_string(),
+            value: "{{name}}".to_string(),
+        };
+        let name = Variable {
+            key: "name".to_string(),
+            value: "world".to_string(),
+        };
+
+        let mut first = sample_request();
+        first.url = "{{greeting}}".to_string();
+        apply_variables(&mut first, &[greeting.clone(), name.clone()]);
+
+        let mut second = sample_request();
+        second.url = "{{greeting}}".to_string();
+        apply_variables(&mut second, &[name, greeting]);
+
+        // Same answer in either order: `{{greeting}}` expands to the literal
+        // value `{{name}}`, which is never rescanned.
+        assert_eq!(first.url, "{{name}}");
+        assert_eq!(second.url, "{{name}}");
     }
 }
