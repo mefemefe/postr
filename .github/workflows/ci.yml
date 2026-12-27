@@ -1,12 +1,10 @@
 name: ci
 
-# Fast gate first: type-check the frontend and run the Rust tests on Ubuntu.
-# Only if those pass do we spend runner time on the 3-OS release bundles
-# below (`needs: test`). Artifacts are uploaded per-platform; nothing is
-# published from this workflow yet (see README: GitHub Releases come later).
-# Linux deliberately ships deb/rpm only (tauri.linux.conf.json): an AppImage
-# would bundle WebKitGTK+GTK and balloon to ~200 MB, against the lightweight
-# goal — deb/rpm instead depend on the system's webview libraries.
+# Pre-release CI: type-check the frontend and run the Rust tests on Ubuntu.
+# The 3-OS release-bundle builds were removed for now — they dominated PR
+# time for little signal beyond the phase-1 packaging spike. Re-add them
+# before the first release; the removed job is preserved on the
+# `backup/ci-build-job` branch (tip 3a99206) and in git history.
 
 on:
   push:
@@ -44,8 +42,9 @@ jobs:
         with:
           workspaces: ./src-tauri
 
-      # Same libraries the bundle build needs: linking `cargo test` against
-      # Tauri pulls in the webview sys crates too (see tauri.app prerequisites).
+      # Linking `cargo test` against Tauri pulls in the webview sys crates,
+      # so the test job needs the same libraries as a bundle build would
+      # (see tauri.app prerequisites).
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -67,66 +66,3 @@ jobs:
 
       - name: Test Rust
         run: cargo test --manifest-path src-tauri/Cargo.toml
-
-  build:
-    name: build (${{ matrix.label }})
-    needs: test
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-x64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bundle: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
-          - label: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bundle: src-tauri/target/aarch64-apple-darwin/release/bundle
-          - label: windows-x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundle: src-tauri/target/x86_64-pc-windows-msvc/release/bundle
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri
-
-      # Linux-only system libraries Tauri's webview needs (see tauri.app prerequisites).
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build frontend + Tauri bundle
-        run: npm run tauri build -- --target ${{ matrix.target }}
-
-      - name: Upload bundle artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: postr-${{ matrix.label }}
-          path: ${{ matrix.bundle }}/**
-          if-no-files-found: error
-          retention-days: 7
