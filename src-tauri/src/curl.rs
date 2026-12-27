@@ -566,9 +566,12 @@ fn shell_split(input: &str) -> Result<Vec<String>, String> {
                 loop {
                     match chars.next() {
                         Some('"') => break,
-                        Some('\\') => match chars.peek() {
-                            Some(&next) if matches!(next, '"' | '\\' | '$' | '`') => {
-                                current.push(chars.next().unwrap());
+                        Some('\\') => match chars.peek().copied() {
+                            // In double quotes a backslash only escapes these;
+                            // otherwise it stays literal (matches shell rules).
+                            Some(c @ ('"' | '\\' | '$' | '`')) => {
+                                current.push(c);
+                                chars.next();
                             }
                             _ => current.push('\\'),
                         },
@@ -675,17 +678,19 @@ mod tests {
 
     #[test]
     fn generated_curl_round_trips_through_the_parser() {
-        let mut request = ApiRequest::default();
-        request.method = "POST".to_string();
-        request.url = "https://api.example.com/notes".to_string();
-        request.headers = vec![KvEntry {
-            key: "X-Token".to_string(),
-            value: "abc".to_string(),
-            enabled: true,
-        }];
-        request.body = RequestBody {
-            kind: BodyKind::Json,
-            content: "{\"text\":\"it's fine\"}".to_string(),
+        let request = ApiRequest {
+            method: "POST".to_string(),
+            url: "https://api.example.com/notes".to_string(),
+            headers: vec![KvEntry {
+                key: "X-Token".to_string(),
+                value: "abc".to_string(),
+                enabled: true,
+            }],
+            body: RequestBody {
+                kind: BodyKind::Json,
+                content: "{\"text\":\"it's fine\"}".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         };
 
