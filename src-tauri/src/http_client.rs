@@ -990,8 +990,14 @@ mod tests {
         apply_variables(
             &mut request,
             &[
-                Variable { key: "baseUrl".to_string(), value: "https://api.example.com".to_string() },
-                Variable { key: "token".to_string(), value: "s3cret".to_string() },
+                Variable {
+                    key: "baseUrl".to_string(),
+                    value: "https://api.example.com".to_string(),
+                },
+                Variable {
+                    key: "token".to_string(),
+                    value: "s3cret".to_string(),
+                },
             ],
         );
 

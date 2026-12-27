@@ -1,8 +1,6 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-use crate::models::{
-    ApiRequest, AuthKind, BodyKind, KvEntry, MultipartField, RequestAuth,
-};
+use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, MultipartField, RequestAuth};
 
 /// Parse a pasted curl command (as produced by browser DevTools "Copy as
 /// cURL" or written by hand) into a request definition. The returned
@@ -100,17 +98,16 @@ pub fn parse_curl(command: &str) -> Result<ApiRequest, String> {
             }
             // Flags we accept and ignore (output/transport knobs that have
             // no meaning for a stored request definition).
-            "--compressed" | "-s" | "--silent" | "-S" | "--show-error" | "-L"
-            | "--location" | "-k" | "--insecure" | "-i" | "--include" | "-v"
-            | "--verbose" | "--http1.1" | "--http1.0" | "--http2" | "-0" | "--tlsv1.2"
-            | "--tlsv1.3" | "-g" | "--globoff" | "--path-as-is" | "--location-trusted"
-            | "--raw" => {}
+            "--compressed" | "-s" | "--silent" | "-S" | "--show-error" | "-L" | "--location"
+            | "-k" | "--insecure" | "-i" | "--include" | "-v" | "--verbose" | "--http1.1"
+            | "--http1.0" | "--http2" | "-0" | "--tlsv1.2" | "--tlsv1.3" | "-g" | "--globoff"
+            | "--path-as-is" | "--location-trusted" | "--raw" => {}
             // Flags that take a value we ignore: consume it so it isn't
             // mistaken for the URL.
             "--max-time" | "--connect-timeout" | "--retry" | "-m" | "--output" | "-o"
             | "--cacert" | "--cert" | "--key" | "-z" | "--time-cond" | "--proxy" | "-x"
-            | "--max-redirs" | "--limit-rate" | "--resolve" | "--connect-to"
-            | "--interface" | "--request-target" | "-w" | "--write-out" => {
+            | "--max-redirs" | "--limit-rate" | "--resolve" | "--connect-to" | "--interface"
+            | "--request-target" | "-w" | "--write-out" => {
                 let _ = value_at(&tokens, i)?;
             }
             _ if tok.starts_with("--") && tok.contains('=') => {
@@ -214,7 +211,11 @@ pub fn generate_curl(request: ApiRequest) -> Result<String, String> {
         parts.push(format!("-X {method}"));
     }
 
-    for header in request.headers.iter().filter(|h| h.enabled && !h.key.trim().is_empty()) {
+    for header in request
+        .headers
+        .iter()
+        .filter(|h| h.enabled && !h.key.trim().is_empty())
+    {
         parts.push(format!(
             "-H {}",
             shell_quote(&format!("{}: {}", header.key.trim(), header.value))
@@ -243,7 +244,10 @@ pub fn generate_curl(request: ApiRequest) -> Result<String, String> {
         AuthKind::Basic => {
             parts.push(format!(
                 "--user {}",
-                shell_quote(&format!("{}:{}", request.auth.username, request.auth.password))
+                shell_quote(&format!(
+                    "{}:{}",
+                    request.auth.username, request.auth.password
+                ))
             ));
         }
     }
@@ -254,7 +258,12 @@ pub fn generate_curl(request: ApiRequest) -> Result<String, String> {
             parts.push(format!("--data-raw {}", shell_quote(&request.body.content)));
         }
         BodyKind::Form => {
-            for field in request.body.fields.iter().filter(|f| f.enabled && !f.key.is_empty()) {
+            for field in request
+                .body
+                .fields
+                .iter()
+                .filter(|f| f.enabled && !f.key.is_empty())
+            {
                 parts.push(format!(
                     "--data-urlencode {}",
                     shell_quote(&format!("{}={}", field.key, field.value))
@@ -301,13 +310,47 @@ fn value_at(tokens: &[String], flag_index: usize) -> Result<String, String> {
 fn takes_value(tok: &str) -> bool {
     matches!(
         tok,
-        "-X" | "--request" | "-H" | "--header" | "-d" | "--data" | "--data-raw"
-            | "--data-binary" | "--data-ascii" | "--data-urlencode" | "-F" | "--form"
-            | "-u" | "--user" | "-b" | "--cookie" | "--url" | "-A" | "--user-agent"
-            | "-e" | "--referer" | "--max-time" | "--connect-timeout" | "--retry" | "-m"
-            | "--output" | "-o" | "--cacert" | "--cert" | "--key" | "-z" | "--time-cond"
-            | "--proxy" | "-x" | "--max-redirs" | "--limit-rate" | "--resolve"
-            | "--connect-to" | "--interface" | "--request-target" | "-w" | "--write-out"
+        "-X" | "--request"
+            | "-H"
+            | "--header"
+            | "-d"
+            | "--data"
+            | "--data-raw"
+            | "--data-binary"
+            | "--data-ascii"
+            | "--data-urlencode"
+            | "-F"
+            | "--form"
+            | "-u"
+            | "--user"
+            | "-b"
+            | "--cookie"
+            | "--url"
+            | "-A"
+            | "--user-agent"
+            | "-e"
+            | "--referer"
+            | "--max-time"
+            | "--connect-timeout"
+            | "--retry"
+            | "-m"
+            | "--output"
+            | "-o"
+            | "--cacert"
+            | "--cert"
+            | "--key"
+            | "-z"
+            | "--time-cond"
+            | "--proxy"
+            | "-x"
+            | "--max-redirs"
+            | "--limit-rate"
+            | "--resolve"
+            | "--connect-to"
+            | "--interface"
+            | "--request-target"
+            | "-w"
+            | "--write-out"
     )
 }
 
@@ -324,7 +367,11 @@ fn add_header(
     if key.eq_ignore_ascii_case("content-type") {
         *content_type = Some(value.to_lowercase());
     }
-    request.headers.push(KvEntry { key, value, enabled: true });
+    request.headers.push(KvEntry {
+        key,
+        value,
+        enabled: true,
+    });
     Ok(())
 }
 
@@ -336,8 +383,8 @@ fn add_multipart_field(request: &mut ApiRequest, spec: &str) -> Result<(), Strin
         // @path may carry curl modifiers like ;type=text/plain — we only
         // need the path; the bytes are read now and stored base64.
         let path = path.split(';').next().unwrap_or(path);
-        let bytes = std::fs::read(path)
-            .map_err(|e| format!("could not read upload file {path:?}: {e}"))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("could not read upload file {path:?}: {e}"))?;
         let file_name = std::path::Path::new(path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -382,9 +429,8 @@ fn looks_like_form_pairs(data: &str) -> bool {
     if trimmed.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
         return false;
     }
-    data.split('&').all(|pair| {
-        pair.split_once('=').is_some_and(|(k, _)| !k.is_empty())
-    })
+    data.split('&')
+        .all(|pair| pair.split_once('=').is_some_and(|(k, _)| !k.is_empty()))
 }
 
 fn decode_urlencoded_pair(encoded: &str) -> KvEntry {
@@ -619,7 +665,10 @@ mod tests {
         let file_field = &request.body.multipart_fields[1];
         assert!(file_field.is_file);
         assert_eq!(file_field.file_name, "postr-curl-test-upload.txt");
-        assert_eq!(STANDARD.decode(&file_field.content_base64).unwrap(), b"file-contents");
+        assert_eq!(
+            STANDARD.decode(&file_field.content_base64).unwrap(),
+            b"file-contents"
+        );
 
         std::fs::remove_file(&file_path).ok();
     }
