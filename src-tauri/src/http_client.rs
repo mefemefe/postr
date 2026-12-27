@@ -1,10 +1,10 @@
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::header::{HeaderName, HeaderValue, CONTENT_TYPE};
-use reqwest::multipart::{Form, Part};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use reqwest::multipart::{Form, Part};
 
 use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, ResponseData};
 
@@ -145,7 +145,11 @@ fn build_request(
     }
 
     let mut has_content_type = false;
-    for header in request.headers.iter().filter(|h| h.enabled && !h.key.trim().is_empty()) {
+    for header in request
+        .headers
+        .iter()
+        .filter(|h| h.enabled && !h.key.trim().is_empty())
+    {
         let name = HeaderName::from_bytes(header.key.trim().as_bytes())
             .map_err(|e| format!("invalid header name {:?}: {e}", header.key))?;
         let value = HeaderValue::from_str(&header.value)
@@ -201,9 +205,9 @@ fn build_request(
                 .filter(|f| f.enabled && !f.key.is_empty())
             {
                 if field.is_file {
-                    let bytes = STANDARD
-                        .decode(&field.content_base64)
-                        .map_err(|e| format!("file field {:?} is not valid base64: {e}", field.key))?;
+                    let bytes = STANDARD.decode(&field.content_base64).map_err(|e| {
+                        format!("file field {:?} is not valid base64: {e}", field.key)
+                    })?;
                     let file_name = if field.file_name.is_empty() {
                         "upload".to_string()
                     } else {
@@ -292,7 +296,10 @@ mod tests {
             .build()
             .unwrap();
 
-        assert_eq!(built.headers().get(CONTENT_TYPE).unwrap(), "application/json");
+        assert_eq!(
+            built.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
     }
 
     /// Full send path against a one-shot local HTTP server on a thread:
@@ -306,7 +313,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut received = Vec::new();
             let mut chunk = [0u8; 1024];
             while !received.windows(7).any(|w| w == b"{\"a\":1}") {
@@ -344,8 +353,14 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.body_text.as_deref(), Some("{\"hello\":\"world\"}"));
         assert!(!response.too_large);
-        assert!(received_by_server.contains("POST /echo"), "server saw: {received_by_server}");
-        assert!(received_by_server.contains("application/json"), "server saw: {received_by_server}");
+        assert!(
+            received_by_server.contains("POST /echo"),
+            "server saw: {received_by_server}"
+        );
+        assert!(
+            received_by_server.contains("application/json"),
+            "server saw: {received_by_server}"
+        );
     }
 
     #[test]
@@ -366,11 +381,20 @@ mod tests {
     #[test]
     fn bare_hosts_get_https_and_local_hosts_get_http() {
         assert_eq!(normalize_url("google.com"), "https://google.com");
-        assert_eq!(normalize_url("api.example.com/v1?x=1"), "https://api.example.com/v1?x=1");
-        assert_eq!(normalize_url("localhost:3000/api"), "http://localhost:3000/api");
+        assert_eq!(
+            normalize_url("api.example.com/v1?x=1"),
+            "https://api.example.com/v1?x=1"
+        );
+        assert_eq!(
+            normalize_url("localhost:3000/api"),
+            "http://localhost:3000/api"
+        );
         assert_eq!(normalize_url("127.0.0.1:8080"), "http://127.0.0.1:8080");
         assert_eq!(normalize_url("https://example.com"), "https://example.com");
-        assert_eq!(normalize_url("  http://example.com  "), "http://example.com");
+        assert_eq!(
+            normalize_url("  http://example.com  "),
+            "http://example.com"
+        );
         assert_eq!(normalize_url(""), "");
     }
 
@@ -392,7 +416,9 @@ mod tests {
         let mut request = sample_request();
         request.url = String::new();
 
-        let err = build_request(&reqwest::Client::new(), &request).err().unwrap();
+        let err = build_request(&reqwest::Client::new(), &request)
+            .err()
+            .unwrap();
 
         assert!(err.contains("URL"), "unexpected error: {err}");
     }

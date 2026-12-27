@@ -54,5 +54,11 @@ Coming in phase 3: flat `{{variables}}`, curl import/export, and auto-history
 
 ## CI
 
-`.github/workflows/build.yml` builds release bundles on Ubuntu, macOS, and
-Windows for every push/PR, so “it only builds on my machine” is caught early.
+`.github/workflows/ci.yml` runs a fast Ubuntu gate on every push/PR
+(`svelte-check`, `cargo fmt`/`clippy`, `cargo test`). While pre-release
+there are no release-bundle builds in CI — they dominated PR time for
+little signal beyond the phase-1 packaging spike, and will be re-added
+before the first release. Linux ships `.deb`/`.rpm` only
+(`src-tauri/tauri.linux.conf.json`): an AppImage would bundle
+WebKitGTK/GTK and reach ~200 MB, while the packages depend on the system
+webview libraries instead (≈3 MB downloads, like the other platforms).

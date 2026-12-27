@@ -124,6 +124,31 @@ impl Default for ApiRequest {
     }
 }
 
+/// Sidebar row: enough to list a request without loading its body.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSummary {
+    pub id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+}
+
+/// What the frontend shows after a send. Binary bodies travel base64;
+/// bodies over the preview cap are represented by `too_large` instead.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseData {
+    pub status: u16,
+    pub headers: Vec<KvEntry>,
+    pub duration_ms: u64,
+    pub size_bytes: u64,
+    pub body_text: Option<String>,
+    pub body_base64: Option<String>,
+    pub content_type: Option<String>,
+    pub too_large: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,29 +182,4 @@ mod tests {
         assert!(serialized.contains("\"kind\":\"json\""), "{serialized}");
         assert!(serialized.contains("\"kind\":\"bearer\""), "{serialized}");
     }
-}
-
-/// Sidebar row: enough to list a request without loading its body.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestSummary {
-    pub id: String,
-    pub name: String,
-    pub method: String,
-    pub url: String,
-}
-
-/// What the frontend shows after a send. Binary bodies travel base64;
-/// bodies over the preview cap are represented by `too_large` instead.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResponseData {
-    pub status: u16,
-    pub headers: Vec<KvEntry>,
-    pub duration_ms: u64,
-    pub size_bytes: u64,
-    pub body_text: Option<String>,
-    pub body_base64: Option<String>,
-    pub content_type: Option<String>,
-    pub too_large: bool,
 }

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use tauri::{AppHandle, Manager};
 
 use crate::models::{ApiRequest, RequestSummary};
@@ -34,15 +34,13 @@ fn request_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
 /// Write via a temp file + rename so a crash mid-save can't corrupt a request.
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let dir = path.parent().ok_or("path has no parent directory")?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     let tmp_path = path.with_extension("json.tmp");
     let text =
         serde_json::to_string_pretty(value).map_err(|e| format!("could not serialize: {e}"))?;
     std::fs::write(&tmp_path, text)
         .map_err(|e| format!("could not write {}: {e}", tmp_path.display()))?;
-    std::fs::rename(&tmp_path, path)
-        .map_err(|e| format!("could not save {}: {e}", path.display()))
+    std::fs::rename(&tmp_path, path).map_err(|e| format!("could not save {}: {e}", path.display()))
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
@@ -76,7 +74,10 @@ pub fn list_requests(app: AppHandle) -> Result<Vec<RequestSummary>, String> {
                 }),
                 // A corrupt file shouldn't take the whole list down with it.
                 Ok(None) => {}
-                Err(e) => eprintln!("skipping unreadable request file {}: {e}", entry.path().display()),
+                Err(e) => eprintln!(
+                    "skipping unreadable request file {}: {e}",
+                    entry.path().display()
+                ),
             }
         }
     }
@@ -127,8 +128,8 @@ mod tests {
             url: "https://example.com".to_string(),
             ..Default::default()
         };
-        let path = std::env::temp_dir()
-            .join(format!("postr-storage-test-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("postr-storage-test-{}.json", std::process::id()));
 
         write_json_atomic(&path, &request).unwrap();
         let loaded: ApiRequest = read_json(&path).unwrap().unwrap();
@@ -155,8 +156,7 @@ mod tests {
 pub fn clear_scratch(app: AppHandle) -> Result<(), String> {
     let path = scratch_path(&app)?;
     if path.exists() {
-        std::fs::remove_file(&path)
-            .map_err(|e| format!("could not clear scratch request: {e}"))?;
+        std::fs::remove_file(&path).map_err(|e| format!("could not clear scratch request: {e}"))?;
     }
     Ok(())
 }
