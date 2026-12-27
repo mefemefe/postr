@@ -739,9 +739,9 @@ mod tests {
         assert_eq!(keys, ["q", "lang"]);
         assert_eq!(request.params[0].value, "postr");
         assert_eq!(request.params[1].value, "en");
-        // Known divergence: real curl forces GET with -G, but this parser
-        // still infers POST from the data's presence. Pinned so the gap is
-        // visible until it is fixed.
+        // KNOWN BUG (fix lands in a follow-up PR): real curl forces GET with
+        // -G unless -X explicitly overrides. This parser infers POST from the
+        // data's presence; pinned here so that PR flips this assertion.
         assert_eq!(request.method, "POST");
     }
 
@@ -829,6 +829,17 @@ mod tests {
         assert_eq!(request.body.content, r#"{"a":1}"#);
         assert_eq!(request.auth.username, "alice");
         assert_eq!(request.auth.password, "pw");
+    }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): the combined-short-flag arm
+    /// only knows X/d/H/F/u/b, so attached forms `-A…` and `-e…` fall into
+    /// the ignore arm and produce no User-Agent/Referer header (the spaced
+    /// `-A '…'` / `-e '…'` forms do work). Pinned until the arm grows A/e.
+    #[test]
+    fn attached_user_agent_and_referer_flags_are_ignored_known_bug() {
+        let request = parse_curl("curl -Apostr/1.0 -ehttps://ref.dev https://x.dev").unwrap();
+        assert_eq!(request.url, "https://x.dev");
+        assert!(request.headers.is_empty(), "{:?}", request.headers);
     }
 
     #[test]
@@ -991,6 +1002,42 @@ mod tests {
         let generated = generate_curl(with_query).unwrap();
         assert!(
             generated.contains("https://x.dev/s?a=1&page=2"),
+            "{generated}"
+        );
+    }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): `append_params` appends the
+    /// query after everything, so a URL with a `#fragment` ends up with the
+    /// params *inside* the fragment. Pinned until the fix splits on `#`.
+    #[test]
+    fn generated_params_land_inside_a_url_fragment_known_bug() {
+        let mut request = ApiRequest {
+            url: "https://x.dev/page#section".to_string(),
+            ..Default::default()
+        };
+        request.params = vec![KvEntry {
+            key: "q".to_string(),
+            value: "postr".to_string(),
+            enabled: true,
+        }];
+        let generated = generate_curl(request).unwrap();
+        assert!(
+            generated.contains("https://x.dev/page#section?q=postr"),
+            "{generated}"
+        );
+
+        let mut both = ApiRequest {
+            url: "https://x.dev/p?a=1#s".to_string(),
+            ..Default::default()
+        };
+        both.params = vec![KvEntry {
+            key: "page".to_string(),
+            value: "2".to_string(),
+            enabled: true,
+        }];
+        let generated = generate_curl(both).unwrap();
+        assert!(
+            generated.contains("https://x.dev/p?a=1#s&page=2"),
             "{generated}"
         );
     }

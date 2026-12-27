@@ -1180,4 +1180,35 @@ mod tests {
         // substitution terminates instead of looping.
         assert_eq!(request.url, "{{x}}");
     }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): substitution walks the
+    /// variable list sequentially, so a value that itself contains
+    /// `{{other}}` is re-substituted when a later variable matches — the
+    /// result depends on the order of the variable list. The follow-up makes
+    /// substitution single-pass (values are emitted verbatim, never rescanned).
+    #[test]
+    fn substitution_order_changes_the_result_known_bug() {
+        let greeting = Variable {
+            key: "greeting".to_string(),
+            value: "{{name}}".to_string(),
+        };
+        let name = Variable {
+            key: "name".to_string(),
+            value: "world".to_string(),
+        };
+
+        let mut chained = sample_request();
+        chained.url = "{{greeting}}".to_string();
+        apply_variables(&mut chained, &[greeting.clone(), name.clone()]);
+
+        let mut unchained = sample_request();
+        unchained.url = "{{greeting}}".to_string();
+        apply_variables(&mut unchained, &[name, greeting]);
+
+        // Forward order chains through to "world"; reverse order stops at the
+        // literal placeholder. Same input, different answers — that is the
+        // bug, pinned until the follow-up fix.
+        assert_eq!(chained.url, "world");
+        assert_eq!(unchained.url, "{{name}}");
+    }
 }
