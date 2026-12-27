@@ -58,4 +58,7 @@ Coming in phase 3: flat `{{variables}}`, curl import/export, and auto-history
 (`svelte-check`, `cargo fmt`/`clippy`, `cargo test`), and only then builds
 release bundles on Ubuntu, macOS, and Windows — so broken code is caught
 before spending minutes on three release builds, and “it only builds on my
-machine” is caught early.
+machine” is caught early. Linux ships `.deb`/`.rpm` only
+(`src-tauri/tauri.linux.conf.json`): an AppImage would bundle
+WebKitGTK/GTK and reach ~200 MB, while the packages depend on the system
+webview libraries instead (≈3 MB downloads, like the other platforms).

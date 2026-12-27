@@ -4,6 +4,9 @@ name: ci
 # Only if those pass do we spend runner time on the 3-OS release bundles
 # below (`needs: test`). Artifacts are uploaded per-platform; nothing is
 # published from this workflow yet (see README: GitHub Releases come later).
+# Linux deliberately ships deb/rpm only (tauri.linux.conf.json): an AppImage
+# would bundle WebKitGTK+GTK and balloon to ~200 MB, against the lightweight
+# goal — deb/rpm instead depend on the system's webview libraries.
 
 on:
   push:
