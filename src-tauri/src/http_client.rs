@@ -228,7 +228,9 @@ fn build_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{KvEntry, RequestAuth, RequestBody};
+    use crate::models::{KvEntry, MultipartField, RequestAuth, RequestBody};
+    use wiremock::matchers::{body_json, body_string, body_string_contains, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn sample_request() -> ApiRequest {
         ApiRequest {
@@ -237,6 +239,22 @@ mod tests {
             url: "https://example.com/widgets".to_string(),
             ..Default::default()
         }
+    }
+
+    fn kv(key: &str, value: &str, enabled: bool) -> KvEntry {
+        KvEntry {
+            key: key.to_string(),
+            value: value.to_string(),
+            enabled,
+        }
+    }
+
+    /// Build and unwrap: most tests only care about the finished request.
+    fn build_ok(request: &ApiRequest) -> reqwest::Request {
+        build_request(&reqwest::Client::new(), request)
+            .unwrap()
+            .build()
+            .unwrap()
     }
 
     #[test]
@@ -302,65 +320,513 @@ mod tests {
         );
     }
 
-    /// Full send path against a one-shot local HTTP server on a thread:
-    /// proves status/headers/body come back through `send_request` intact.
     #[test]
-    fn send_against_local_server_returns_response() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
+    fn disabled_and_blank_params_and_headers_are_skipped() {
+        let mut request = sample_request();
+        request.params = vec![
+            kv("page", "2", true),
+            kv("off", "1", false),
+            kv("", "blank", true),
+        ];
+        request.headers = vec![
+            kv("X-On", "yes", true),
+            kv("X-Off", "no", false),
+            kv("  ", "blank", true),
+        ];
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut received = Vec::new();
-            let mut chunk = [0u8; 1024];
-            while !received.windows(7).any(|w| w == b"{\"a\":1}") {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => received.extend_from_slice(&chunk[..n]),
-                }
-            }
-            let body = "{\"hello\":\"world\"}";
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&received).to_string()
-        });
+        let built = build_ok(&request);
+
+        assert_eq!(built.url().query(), Some("page=2"));
+        assert_eq!(built.headers().get("x-on").unwrap(), "yes");
+        assert!(built.headers().get("x-off").is_none());
+    }
+
+    #[test]
+    fn method_is_uppercased_and_garbage_method_is_rejected() {
+        let mut request = sample_request();
+        request.method = "post".to_string();
+        assert_eq!(build_ok(&request).method(), &Method::POST);
+
+        request.method = "PO ST".to_string();
+        let err = build_request(&reqwest::Client::new(), &request)
+            .err()
+            .unwrap();
+        assert!(err.contains("invalid method"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn basic_auth_sets_user_password_and_empty_password() {
+        let mut request = sample_request();
+        request.auth = RequestAuth {
+            kind: AuthKind::Basic,
+            username: "user".to_string(),
+            password: "p@ss".to_string(),
+            ..Default::default()
+        };
+
+        let decoded = |request: &ApiRequest| {
+            let header = build_ok(request)
+                .headers()
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let encoded = header.strip_prefix("Basic ").unwrap();
+            String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap()
+        };
+        assert_eq!(decoded(&request), "user:p@ss");
+
+        // Empty password still occupies the password slot (`user:`), which
+        // is how reqwest encodes basic_auth(user, None).
+        request.auth.password = String::new();
+        assert_eq!(decoded(&request), "user:");
+    }
+
+    #[test]
+    fn empty_bearer_token_sets_no_authorization_header() {
+        let mut request = sample_request();
+        request.auth = RequestAuth {
+            kind: AuthKind::Bearer,
+            token: String::new(),
+            ..Default::default()
+        };
+
+        assert!(build_ok(&request).headers().get("authorization").is_none());
+    }
+
+    #[test]
+    fn explicit_content_type_wins_over_json_default() {
+        let mut request = sample_request();
+        request.headers = vec![kv("Content-Type", "application/vnd.api+json", true)];
+        request.body = RequestBody {
+            kind: BodyKind::Json,
+            content: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let built = build_ok(&request);
+
+        assert_eq!(
+            built.headers().get(CONTENT_TYPE).unwrap(),
+            "application/vnd.api+json"
+        );
+    }
+
+    #[test]
+    fn raw_body_gets_no_automatic_content_type() {
+        let mut request = sample_request();
+        request.body = RequestBody {
+            kind: BodyKind::Raw,
+            content: "hello".to_string(),
+            ..Default::default()
+        };
+
+        assert!(build_ok(&request).headers().get(CONTENT_TYPE).is_none());
+    }
+
+    #[test]
+    fn form_body_gets_urlencoded_content_type() {
+        let mut request = sample_request();
+        request.body = RequestBody {
+            kind: BodyKind::Form,
+            fields: vec![kv("a", "1", true)],
+            ..Default::default()
+        };
+
+        let content_type = build_ok(&request)
+            .headers()
+            .get(CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            content_type.starts_with("application/x-www-form-urlencoded"),
+            "unexpected content-type: {content_type}"
+        );
+    }
+
+    #[test]
+    fn multipart_file_field_rejects_invalid_base64() {
+        let mut request = sample_request();
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![MultipartField {
+                key: "upload".to_string(),
+                // Derived Default sets enabled=false; JSON-sourced fields
+                // get enabled=true via serde's default_true instead.
+                enabled: true,
+                is_file: true,
+                content_base64: "!!!not-base64!!!".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let err = build_request(&reqwest::Client::new(), &request)
+            .err()
+            .unwrap();
+        assert!(err.contains("not valid base64"), "unexpected error: {err}");
+        assert!(err.contains("upload"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn multipart_with_text_and_file_parts_builds() {
+        let mut request = sample_request();
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![
+                MultipartField {
+                    key: "note".to_string(),
+                    enabled: true,
+                    value: "hi".to_string(),
+                    ..Default::default()
+                },
+                MultipartField {
+                    key: "upload".to_string(),
+                    enabled: true,
+                    is_file: true,
+                    file_name: "note.txt".to_string(),
+                    content_base64: STANDARD.encode(b"file-bytes"),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let content_type = build_ok(&request)
+            .headers()
+            .get(CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            content_type.starts_with("multipart/form-data;"),
+            "unexpected content-type: {content_type}"
+        );
+    }
+
+    #[test]
+    fn invalid_header_name_and_value_are_rejected() {
+        let mut request = sample_request();
+        request.headers = vec![kv("Bad Header", "x", true)];
+        let err = build_request(&reqwest::Client::new(), &request)
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("invalid header name"),
+            "unexpected error: {err}"
+        );
+
+        request.headers = vec![kv("X-Ok", "a\r\nb", true)];
+        let err = build_request(&reqwest::Client::new(), &request)
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("invalid value for header"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // --- Integration: full send path against a local wiremock server. ---
+
+    /// The mock only matches if method, path, query, headers, auth, and JSON
+    /// body all arrive as built — `verify()` then proves the wire shape, and
+    /// the assertions prove status/metadata/body come back intact.
+    #[tokio::test]
+    async fn send_post_json_returns_response_metadata_and_sends_wire_details() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/echo"))
+            .and(wiremock::matchers::query_param("page", "2"))
+            .and(header("x-test", "yes"))
+            .and(header("authorization", "Bearer secret-token"))
+            .and(body_json(serde_json::json!({"a": 1})))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(serde_json::json!({"hello": "world"}))
+                    .insert_header("x-test", "reply"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
 
         let mut request = sample_request();
-        request.method = "POST".to_string();
-        request.url = format!("http://127.0.0.1:{port}/echo");
+        request.url = format!("{}/echo", server.uri());
+        request.params = vec![kv("page", "2", true)];
+        request.headers = vec![kv("X-Test", "yes", true)];
+        request.auth = RequestAuth {
+            kind: AuthKind::Bearer,
+            token: "secret-token".to_string(),
+            ..Default::default()
+        };
         request.body = RequestBody {
             kind: BodyKind::Json,
             content: "{\"a\":1}".to_string(),
             ..Default::default()
         };
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let response = runtime.block_on(send_request(request)).unwrap();
-        let received_by_server = server.join().unwrap();
+        let response = send_request(request).await.unwrap();
 
-        assert_eq!(response.status, 200);
+        server.verify().await;
+        assert_eq!(response.status, 201);
         assert_eq!(response.body_text.as_deref(), Some("{\"hello\":\"world\"}"));
+        assert_eq!(response.content_type.as_deref(), Some("application/json"));
+        assert_eq!(response.size_bytes, "{\"hello\":\"world\"}".len() as u64);
         assert!(!response.too_large);
         assert!(
-            received_by_server.contains("POST /echo"),
-            "server saw: {received_by_server}"
+            response
+                .headers
+                .iter()
+                .any(|h| h.key == "x-test" && h.value == "reply"),
+            "response headers missing x-test: {:?}",
+            response.headers
         );
-        assert!(
-            received_by_server.contains("application/json"),
-            "server saw: {received_by_server}"
+    }
+
+    #[tokio::test]
+    async fn send_error_statuses_come_back_as_responses_not_errors() {
+        let server = MockServer::start().await;
+        for (mock_path, status) in [("/missing", 404), ("/boom", 500)] {
+            Mock::given(method("GET"))
+                .and(path(mock_path))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_string("oops")
+                        .insert_header("content-type", "text/plain"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        for (request_path, status) in [("/missing", 404), ("/boom", 500)] {
+            let mut request = sample_request();
+            request.method = "GET".to_string();
+            request.url = format!("{}{request_path}", server.uri());
+
+            let response = send_request(request).await.unwrap();
+
+            assert_eq!(response.status, status);
+            assert_eq!(response.body_text.as_deref(), Some("oops"));
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn send_empty_body_is_empty_text() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/empty"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("")
+                    .insert_header("content-type", "text/plain"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.method = "GET".to_string();
+        request.url = format!("{}/empty", server.uri());
+
+        let response = send_request(request).await.unwrap();
+
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body_text.as_deref(), Some(""));
+        assert_eq!(response.size_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn send_follows_redirect_to_final_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/redirect"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/target"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/target"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("landed"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.method = "GET".to_string();
+        request.url = format!("{}/redirect", server.uri());
+
+        let response = send_request(request).await.unwrap();
+
+        server.verify().await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body_text.as_deref(), Some("landed"));
+    }
+
+    #[tokio::test]
+    async fn send_binary_response_travels_base64() {
+        let server = MockServer::start().await;
+        let bytes = vec![0xE9, 0x00, 0xFF];
+        Mock::given(method("GET"))
+            .and(path("/bin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(bytes.clone())
+                    .insert_header("content-type", "application/octet-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.method = "GET".to_string();
+        request.url = format!("{}/bin", server.uri());
+
+        let response = send_request(request).await.unwrap();
+
+        assert_eq!(response.body_text, None);
+        assert_eq!(response.body_base64.as_deref(), Some("6QD/"));
+        assert_eq!(response.size_bytes, 3);
+        assert_eq!(
+            response.content_type.as_deref(),
+            Some("application/octet-stream")
         );
+    }
+
+    #[tokio::test]
+    async fn send_form_body_arrives_urlencoded_without_disabled_fields() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/form"))
+            .and(body_string("a=1&c=3"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.url = format!("{}/form", server.uri());
+        request.body = RequestBody {
+            kind: BodyKind::Form,
+            fields: vec![kv("a", "1", true), kv("b", "2", false), kv("c", "3", true)],
+            ..Default::default()
+        };
+
+        let response = send_request(request).await.unwrap();
+
+        server.verify().await;
+        assert_eq!(response.status, 200);
+    }
+
+    #[tokio::test]
+    async fn send_multipart_text_and_file_parts_arrive() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .and(body_string_contains("file-bytes"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.url = format!("{}/upload", server.uri());
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![
+                MultipartField {
+                    key: "note".to_string(),
+                    enabled: true,
+                    value: "hi".to_string(),
+                    ..Default::default()
+                },
+                MultipartField {
+                    key: "hidden".to_string(),
+                    value: "secret-off".to_string(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                MultipartField {
+                    key: "upload".to_string(),
+                    enabled: true,
+                    is_file: true,
+                    file_name: "note.txt".to_string(),
+                    content_base64: STANDARD.encode(b"file-bytes"),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let response = send_request(request).await.unwrap();
+
+        server.verify().await;
+        assert_eq!(response.status, 200);
+
+        let received = server
+            .received_requests()
+            .await
+            .expect("wiremock records received requests");
+        assert_eq!(received.len(), 1);
+        let body = String::from_utf8_lossy(&received[0].body).to_string();
+        assert!(body.contains("name=\"note\""), "server saw: {body}");
+        assert!(body.contains("hi"), "server saw: {body}");
+        assert!(body.contains("filename=\"note.txt\""), "server saw: {body}");
+        assert!(!body.contains("secret-off"), "server saw: {body}");
+    }
+
+    #[tokio::test]
+    async fn send_multipart_file_without_name_defaults_to_upload() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.url = format!("{}/upload", server.uri());
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![MultipartField {
+                key: "file".to_string(),
+                enabled: true,
+                is_file: true,
+                content_base64: STANDARD.encode(b"x"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let response = send_request(request).await.unwrap();
+
+        assert_eq!(response.status, 200);
+        let received = server
+            .received_requests()
+            .await
+            .expect("wiremock records received requests");
+        let body = String::from_utf8_lossy(&received[0].body).to_string();
+        assert!(body.contains("filename=\"upload\""), "server saw: {body}");
+    }
+
+    #[tokio::test]
+    async fn send_to_unreachable_server_is_an_error() {
+        // Bind then immediately drop a listener to get a port nothing serves.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut request = sample_request();
+        request.method = "GET".to_string();
+        request.url = format!("http://127.0.0.1:{port}/");
+
+        let err = send_request(request).await.unwrap_err();
+        assert!(err.contains("request failed"), "unexpected error: {err}");
     }
 
     #[test]
@@ -421,5 +887,37 @@ mod tests {
             .unwrap();
 
         assert!(err.contains("URL"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn non_html_textual_content_types_still_preview_latin1_and_binary_is_exact() {
+        // 0xE9 alone is invalid UTF-8, so these all exercise the Latin-1
+        // fallback for textual types beyond text/*.
+        for content_type in [
+            "application/json; charset=ISO-8859-1",
+            "application/xml",
+            "application/javascript",
+        ] {
+            let (text, b64) = decode_body(&[0xE9], Some(content_type));
+            assert_eq!(text.as_deref(), Some("é"), "content-type: {content_type}");
+            assert_eq!(b64, None, "content-type: {content_type}");
+        }
+
+        let (text, b64) = decode_body(&[], None);
+        assert_eq!(text.as_deref(), Some(""));
+        assert_eq!(b64, None);
+
+        let (text, b64) = decode_body(&[0xE9, 0x00], Some("application/octet-stream"));
+        assert_eq!(text, None);
+        assert_eq!(b64.as_deref(), Some("6QA="));
+    }
+
+    #[test]
+    fn normalize_url_handles_ipv6_bare_localhost_and_blank() {
+        assert_eq!(normalize_url("[::1]:8080/api"), "http://[::1]:8080/api");
+        assert_eq!(normalize_url("localhost"), "http://localhost");
+        assert_eq!(normalize_url("   "), "");
+        // Already-schemed input is returned verbatim (case included).
+        assert_eq!(normalize_url("HTTP://example.com"), "HTTP://example.com");
     }
 }
