@@ -115,7 +115,9 @@
         <summary>Response headers ({response.headers.length})</summary>
         <table>
           <tbody>
-            {#each response.headers as header (header.key)}
+            <!-- Index key: header names repeat legitimately (e.g. set-cookie),
+                 and duplicate keys in a keyed each block abort Svelte's render. -->
+            {#each response.headers as header, i (i)}
               <tr>
                 <td class="mono hkey">{header.key}</td>
                 <td class="mono">{header.value}</td>

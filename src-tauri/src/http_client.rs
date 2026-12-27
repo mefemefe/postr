@@ -56,6 +56,7 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
         .await
         .map_err(|e| format!("could not read response body: {e}"))?;
     let size_bytes = bytes.len() as u64;
+    eprintln!("send: body read ({size_bytes} bytes)");
 
     let (body_text, body_base64, too_large) = if bytes.len() > MAX_RESPONSE_BYTES {
         (None, None, true)
