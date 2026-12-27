@@ -52,6 +52,19 @@ npm run tauri build  # release bundles into src-tauri/target/release/bundle/
 Coming in phase 3: flat `{{variables}}`, curl import/export, and auto-history
 (last 200 sends).
 
+## Local checks
+
+`scripts/check.sh` (or `npm run checks`) mirrors the CI gate locally:
+`cargo fmt`, `cargo clippy`, `cargo test`, and `svelte-check`. The
+pre-commit hook runs the same script on every commit — enable it once per
+clone with:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Bypass in a pinch with `git commit --no-verify`.
+
 ## CI
 
 `.github/workflows/ci.yml` runs a fast Ubuntu gate on every push/PR

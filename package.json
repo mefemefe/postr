@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "checks": "bash scripts/check.sh",
     "tauri": "tauri"
   },
   "dependencies": {
