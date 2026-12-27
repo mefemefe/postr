@@ -61,10 +61,8 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
     let (body_text, body_base64, too_large) = if bytes.len() > MAX_RESPONSE_BYTES {
         (None, None, true)
     } else {
-        match String::from_utf8(bytes.to_vec()) {
-            Ok(text) => (Some(text), None, false),
-            Err(_) => (None, Some(STANDARD.encode(&bytes)), false),
-        }
+        let (text, b64) = decode_body(&bytes, content_type.as_deref());
+        (text, b64, false)
     };
 
     Ok(ResponseData {
@@ -77,6 +75,28 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
         content_type,
         too_large,
     })
+}
+
+/// Decode a response body for preview: UTF-8 when valid; for textual
+/// content-types that aren't UTF-8 (e.g. ISO-8859-1 pages like google.com)
+/// fall back to a byte-per-char Latin-1 decode so text still previews.
+/// Anything else is binary and travels base64 for the Save-file download.
+fn decode_body(bytes: &[u8], content_type: Option<&str>) -> (Option<String>, Option<String>) {
+    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+        return (Some(text), None);
+    }
+    let textual = content_type.is_some_and(|ct| {
+        let ct = ct.to_ascii_lowercase();
+        ct.starts_with("text/")
+            || ct.contains("json")
+            || ct.contains("xml")
+            || ct.contains("javascript")
+    });
+    if textual {
+        (Some(bytes.iter().map(|b| *b as char).collect()), None)
+    } else {
+        (None, Some(STANDARD.encode(bytes)))
+    }
 }
 
 /// Add a scheme when the user typed a bare host: `https://` by default
@@ -326,6 +346,21 @@ mod tests {
         assert!(!response.too_large);
         assert!(received_by_server.contains("POST /echo"), "server saw: {received_by_server}");
         assert!(received_by_server.contains("application/json"), "server saw: {received_by_server}");
+    }
+
+    #[test]
+    fn latin1_text_bodies_preview_as_text_but_binary_stays_base64() {
+        // 0xE9 is "é" in ISO-8859-1 and invalid UTF-8 on its own.
+        let (text, b64) = decode_body(&[0xE9], Some("text/html; charset=ISO-8859-1"));
+        assert_eq!(text.as_deref(), Some("é"));
+        assert_eq!(b64, None);
+
+        let (text, b64) = decode_body(&[0xE9, 0x00], Some("application/octet-stream"));
+        assert_eq!(text, None);
+        assert!(b64.is_some());
+
+        let (text, _) = decode_body("héllo".as_bytes(), Some("application/octet-stream"));
+        assert_eq!(text.as_deref(), Some("héllo"));
     }
 
     #[test]
