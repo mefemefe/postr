@@ -27,6 +27,8 @@ base64 = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # Local mock HTTP server for send_request integration tests (dev-only).
 wiremock = "0.6"
+# Throwaway directories for the storage seam tests; auto-cleaned on drop.
+tempfile = "3"
 
 # See more keys and their definitions at https://tauri.app/develop/calling-rust/
 [profile.release]
