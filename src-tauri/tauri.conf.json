@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "My Postman",
+  "productName": "postr",
   "version": "0.1.0",
-  "identifier": "dev.mypostman.app",
+  "identifier": "dev.postr.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "My Postman",
+        "title": "postr",
         "width": 1280,
         "height": 800,
         "minWidth": 900,

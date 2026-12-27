@@ -12,7 +12,9 @@
   import ResponsePane from "./lib/ResponsePane.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
 
-  const LAST_ACTIVE_KEY = "my-postman:lastActiveId";
+  const LAST_ACTIVE_KEY = "postr:lastActiveId";
+  // Pre-rename key (the app was called "My Postman"); read once as a fallback.
+  const LEGACY_LAST_ACTIVE_KEY = "my-postman:lastActiveId";
 
   let summaries = $state<RequestSummary[]>([]);
   let activeRequest = $state<ApiRequest | null>(null);
@@ -59,7 +61,7 @@
       await refreshSummaries();
       let lastId: string | null = null;
       try {
-        lastId = localStorage.getItem(LAST_ACTIVE_KEY);
+        lastId = localStorage.getItem(LAST_ACTIVE_KEY) ?? localStorage.getItem(LEGACY_LAST_ACTIVE_KEY);
       } catch {
         /* ignore */
       }
@@ -216,7 +218,7 @@
   <main class="main">
     {#if bootError}
       <div class="boot-error">
-        <h1>My Postman</h1>
+        <h1>postr</h1>
         <p>{bootError}</p>
       </div>
     {:else if activeRequest}

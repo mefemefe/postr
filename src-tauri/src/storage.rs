@@ -128,7 +128,7 @@ mod tests {
             ..Default::default()
         };
         let path = std::env::temp_dir()
-            .join(format!("my-postman-storage-test-{}.json", std::process::id()));
+            .join(format!("postr-storage-test-{}.json", std::process::id()));
 
         write_json_atomic(&path, &request).unwrap();
         let loaded: ApiRequest = read_json(&path).unwrap().unwrap();

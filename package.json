@@ -1,8 +1,8 @@
 {
-  "name": "my-postman",
+  "name": "postr",
   "private": true,
   "version": "0.1.0",
-  "description": "A simple, comfortable local HTTP client (codename: my_postman)",
+  "description": "A simple, comfortable local HTTP client",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

@@ -1,4 +1,4 @@
-# My Postman (codename: `my_postman`)
+# postr
 
 A simple, comfortable HTTP client — a deliberately minimal, local-only
 alternative to Postman for solo developers testing APIs. Send a request,
@@ -9,7 +9,6 @@ no workspaces.
 > headers, body, auth), send them via the Rust backend, read pretty/raw
 > responses, and they autosave as JSON files. Variables, curl import, and
 > history land in phase 3; CodeMirror editing and cancellation in phase 4.
-> A real product name will be chosen before the first public release.
 
 ## Stack
 
