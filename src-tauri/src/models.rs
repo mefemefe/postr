@@ -182,4 +182,127 @@ mod tests {
         assert!(serialized.contains("\"kind\":\"json\""), "{serialized}");
         assert!(serialized.contains("\"kind\":\"bearer\""), "{serialized}");
     }
+
+    /// Old saved files and the scratch/default shapes rely on serde defaults
+    /// filling whatever a minimal JSON object omits.
+    #[test]
+    fn missing_optional_fields_default_instead_of_failing() {
+        let parsed: ApiRequest = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "id": "abc-123",
+                "name": "",
+                "method": "GET",
+                "url": "",
+                "params": [{"key": "page", "value": "2"}],
+                "body": {
+                    "multipartFields": [
+                        {"key": "f", "value": "v"}
+                    ]
+                },
+                "futureField": 123
+            }"#,
+        )
+        .unwrap();
+
+        assert!(parsed.headers.is_empty());
+        assert!(parsed.params[0].enabled, "KvEntry.enabled defaults to true");
+        assert_eq!(parsed.body.kind, BodyKind::None);
+        assert_eq!(parsed.body.content, "");
+        assert_eq!(parsed.auth.kind, AuthKind::None);
+        let field = &parsed.body.multipart_fields[0];
+        assert!(field.enabled);
+        assert!(!field.is_file);
+        assert_eq!(field.file_name, "");
+        assert_eq!(field.content_base64, "");
+    }
+
+    #[test]
+    fn kind_enums_serialize_as_lowercase_strings() {
+        for (kind, expected) in [
+            (BodyKind::None, "\"none\""),
+            (BodyKind::Json, "\"json\""),
+            (BodyKind::Raw, "\"raw\""),
+            (BodyKind::Form, "\"form\""),
+            (BodyKind::Multipart, "\"multipart\""),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
+        }
+        for (kind, expected) in [
+            (AuthKind::None, "\"none\""),
+            (AuthKind::Bearer, "\"bearer\""),
+            (AuthKind::Basic, "\"basic\""),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
+        }
+    }
+
+    /// The frontend reads these exact camelCase names off every response;
+    /// a rename here silently breaks the response pane.
+    #[test]
+    fn response_data_serializes_with_camel_case_keys() {
+        let response = ResponseData {
+            status: 200,
+            headers: vec![KvEntry {
+                key: "content-type".to_string(),
+                value: "application/json".to_string(),
+                enabled: true,
+            }],
+            duration_ms: 42,
+            size_bytes: 2,
+            body_text: Some("hi".to_string()),
+            body_base64: None,
+            content_type: Some("application/json".to_string()),
+            too_large: true,
+        };
+
+        let serialized = serde_json::to_string(&response).unwrap();
+
+        for expected in [
+            "\"durationMs\":42",
+            "\"sizeBytes\":2",
+            "\"bodyText\":\"hi\"",
+            "\"bodyBase64\":null",
+            "\"contentType\":\"application/json\"",
+            "\"tooLarge\":true",
+        ] {
+            assert!(serialized.contains(expected), "{serialized}");
+        }
+        assert!(!serialized.contains("duration_ms"), "{serialized}");
+    }
+
+    #[test]
+    fn unknown_kind_and_missing_required_fields_are_rejected() {
+        let unknown_kind = r#"{
+            "version": 1, "id": "x", "name": "", "method": "GET", "url": "",
+            "body": {"kind": "xml"}
+        }"#;
+        assert!(serde_json::from_str::<ApiRequest>(unknown_kind).is_err());
+
+        // version/id/name/method/url have no serde defaults (unlike the
+        // optional collections above), so omitting one must fail loudly
+        // rather than silently producing a half-empty request.
+        for missing in ["version", "id", "name", "method", "url"] {
+            let mut fields = vec![
+                ("version", "1"),
+                ("id", "\"x\""),
+                ("name", "\"\""),
+                ("method", "\"GET\""),
+                ("url", "\"\""),
+            ];
+            fields.retain(|(name, _)| *name != missing);
+            let json = format!(
+                "{{{}}}",
+                fields
+                    .iter()
+                    .map(|(name, value)| format!("\"{name}\": {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            assert!(
+                serde_json::from_str::<ApiRequest>(&json).is_err(),
+                "missing {missing} should fail: {json}"
+            );
+        }
+    }
 }
