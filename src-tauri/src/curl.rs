@@ -43,6 +43,16 @@ pub fn parse_curl(command: &str) -> Result<ApiRequest, String> {
                     value,
                     enabled: true,
                 }),
+                "A" => request.headers.push(KvEntry {
+                    key: "User-Agent".to_string(),
+                    value,
+                    enabled: true,
+                }),
+                "e" => request.headers.push(KvEntry {
+                    key: "Referer".to_string(),
+                    value,
+                    enabled: true,
+                }),
                 // Combined boolean flags (-skL …): best-effort ignore.
                 _ => {}
             }
@@ -187,8 +197,12 @@ pub fn parse_curl(command: &str) -> Result<ApiRequest, String> {
         }
     }
 
+    // -G turns data into query params, so the request stays GET — unless
+    // -X explicitly overrides the method (matching real curl).
     request.method = method.unwrap_or_else(|| {
-        if has_data || multipart_used {
+        if get_as_query {
+            "GET".to_string()
+        } else if has_data || multipart_used {
             "POST".to_string()
         } else {
             "GET".to_string()
@@ -495,13 +509,24 @@ fn append_params(url: &str, params: &[KvEntry]) -> String {
     if enabled.is_empty() {
         return url.to_string();
     }
-    let separator = if url.contains('?') { "&" } else { "?" };
+    // Query params belong before the fragment: everything after `#` is the
+    // fragment and must stay last, or the params become part of it.
+    let (base, fragment) = match url.split_once('#') {
+        Some((base, frag)) => (base, Some(frag)),
+        None => (url, None),
+    };
+    let separator = if base.contains('?') { "&" } else { "?" };
     let query = enabled
         .iter()
         .map(|p| format!("{}={}", percent_encode(&p.key), percent_encode(&p.value)))
         .collect::<Vec<_>>()
         .join("&");
-    format!("{url}{separator}{query}")
+    let mut out = format!("{base}{separator}{query}");
+    if let Some(frag) = fragment {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
 }
 
 fn shell_quote(value: &str) -> String {
@@ -739,10 +764,18 @@ mod tests {
         assert_eq!(keys, ["q", "lang"]);
         assert_eq!(request.params[0].value, "postr");
         assert_eq!(request.params[1].value, "en");
-        // KNOWN BUG (fix lands in a follow-up PR): real curl forces GET with
-        // -G unless -X explicitly overrides. This parser infers POST from the
-        // data's presence; pinned here so that PR flips this assertion.
+        // -G forces GET (data became params, not a body)…
+        assert_eq!(request.method, "GET");
+    }
+
+    #[test]
+    fn explicit_method_overrides_the_get_flag() {
+        // …but -X wins over -G, matching real curl.
+        let request =
+            parse_curl("curl -G 'https://example.com/search' -d 'q=postr' -X POST").unwrap();
         assert_eq!(request.method, "POST");
+        let keys: Vec<&str> = request.params.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["q"]);
     }
 
     #[test]
@@ -831,15 +864,16 @@ mod tests {
         assert_eq!(request.auth.password, "pw");
     }
 
-    /// KNOWN BUG (fix lands in a follow-up PR): the combined-short-flag arm
-    /// only knows X/d/H/F/u/b, so attached forms `-A…` and `-e…` fall into
-    /// the ignore arm and produce no User-Agent/Referer header (the spaced
-    /// `-A '…'` / `-e '…'` forms do work). Pinned until the arm grows A/e.
+    /// Attached forms `-A…` / `-e…` produce the same headers as the spaced
+    /// `-A '…'` / `-e '…'` forms.
     #[test]
-    fn attached_user_agent_and_referer_flags_are_ignored_known_bug() {
+    fn attached_user_agent_and_referer_flags_are_parsed() {
         let request = parse_curl("curl -Apostr/1.0 -ehttps://ref.dev https://x.dev").unwrap();
         assert_eq!(request.url, "https://x.dev");
-        assert!(request.headers.is_empty(), "{:?}", request.headers);
+        let keys: Vec<&str> = request.headers.iter().map(|h| h.key.as_str()).collect();
+        assert_eq!(keys, ["User-Agent", "Referer"]);
+        assert_eq!(request.headers[0].value, "postr/1.0");
+        assert_eq!(request.headers[1].value, "https://ref.dev");
     }
 
     #[test]
@@ -1006,11 +1040,9 @@ mod tests {
         );
     }
 
-    /// KNOWN BUG (fix lands in a follow-up PR): `append_params` appends the
-    /// query after everything, so a URL with a `#fragment` ends up with the
-    /// params *inside* the fragment. Pinned until the fix splits on `#`.
+    /// Query params are inserted before the fragment, never inside it.
     #[test]
-    fn generated_params_land_inside_a_url_fragment_known_bug() {
+    fn generated_params_stay_outside_a_url_fragment() {
         let mut request = ApiRequest {
             url: "https://x.dev/page#section".to_string(),
             ..Default::default()
@@ -1022,7 +1054,7 @@ mod tests {
         }];
         let generated = generate_curl(request).unwrap();
         assert!(
-            generated.contains("https://x.dev/page#section?q=postr"),
+            generated.contains("https://x.dev/page?q=postr#section"),
             "{generated}"
         );
 
@@ -1037,7 +1069,7 @@ mod tests {
         }];
         let generated = generate_curl(both).unwrap();
         assert!(
-            generated.contains("https://x.dev/p?a=1#s&page=2"),
+            generated.contains("https://x.dev/p?a=1&page=2#s"),
             "{generated}"
         );
     }

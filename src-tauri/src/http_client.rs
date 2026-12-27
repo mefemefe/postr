@@ -96,15 +96,40 @@ pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData
 /// carry text. Unknown placeholders are left literal so the server (and
 /// the user) can see what was sent. File contents are never substituted.
 fn apply_variables(request: &mut ApiRequest, variables: &[Variable]) {
+    /// One scan of the text: every `{{ … }}` span is replaced at most once,
+    /// and inserted values are emitted verbatim — never rescanned. So a
+    /// value containing `{{other}}` stays literal, chained values can't
+    /// loop, and the result never depends on the variable-list order.
     fn sub(text: &str, variables: &[Variable]) -> String {
-        let mut out = text.to_string();
-        for variable in variables {
-            if variable.key.is_empty() {
-                continue;
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find("{{") {
+            out.push_str(&rest[..open]);
+            rest = &rest[open + 2..];
+            let Some(close) = rest.find("}}") else {
+                // Unterminated placeholder: emit the remainder literally.
+                out.push_str("{{");
+                out.push_str(rest);
+                return out;
+            };
+            let inner = &rest[..close];
+            rest = &rest[close + 2..];
+            let key = inner.trim();
+            match variables
+                .iter()
+                .find(|v| !v.key.is_empty() && v.key == key)
+                .map(|v| v.value.as_str())
+            {
+                Some(value) => out.push_str(value),
+                // Unknown placeholder: keep it exactly as written.
+                None => {
+                    out.push_str("{{");
+                    out.push_str(inner);
+                    out.push_str("}}");
+                }
             }
-            out = out.replace(&["{{", &variable.key, "}}"].concat(), &variable.value);
-            out = out.replace(&["{{ ", &variable.key, " }}"].concat(), &variable.value);
         }
+        out.push_str(rest);
         out
     }
 
@@ -1176,18 +1201,16 @@ mod tests {
             }],
         );
 
-        // `replace` is single-pass, so the placeholder survives verbatim and
-        // substitution terminates instead of looping.
+        // Substitution never rescans inserted values, so the placeholder
+        // survives verbatim instead of looping.
         assert_eq!(request.url, "{{x}}");
     }
 
-    /// KNOWN BUG (fix lands in a follow-up PR): substitution walks the
-    /// variable list sequentially, so a value that itself contains
-    /// `{{other}}` is re-substituted when a later variable matches — the
-    /// result depends on the order of the variable list. The follow-up makes
-    /// substitution single-pass (values are emitted verbatim, never rescanned).
+    /// Substitution is single-pass: a value that contains a placeholder is
+    /// emitted verbatim, so the result never depends on the variable-list
+    /// order.
     #[test]
-    fn substitution_order_changes_the_result_known_bug() {
+    fn substitution_is_order_independent_and_values_are_not_rescanned() {
         let greeting = Variable {
             key: "greeting".to_string(),
             value: "{{name}}".to_string(),
@@ -1197,18 +1220,17 @@ mod tests {
             value: "world".to_string(),
         };
 
-        let mut chained = sample_request();
-        chained.url = "{{greeting}}".to_string();
-        apply_variables(&mut chained, &[greeting.clone(), name.clone()]);
+        let mut first = sample_request();
+        first.url = "{{greeting}}".to_string();
+        apply_variables(&mut first, &[greeting.clone(), name.clone()]);
 
-        let mut unchained = sample_request();
-        unchained.url = "{{greeting}}".to_string();
-        apply_variables(&mut unchained, &[name, greeting]);
+        let mut second = sample_request();
+        second.url = "{{greeting}}".to_string();
+        apply_variables(&mut second, &[name, greeting]);
 
-        // Forward order chains through to "world"; reverse order stops at the
-        // literal placeholder. Same input, different answers — that is the
-        // bug, pinned until the follow-up fix.
-        assert_eq!(chained.url, "world");
-        assert_eq!(unchained.url, "{{name}}");
+        // Same answer in either order: `{{greeting}}` expands to the literal
+        // value `{{name}}`, which is never rescanned.
+        assert_eq!(first.url, "{{name}}");
+        assert_eq!(second.url, "{{name}}");
     }
 }
