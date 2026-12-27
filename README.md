@@ -5,10 +5,10 @@ alternative to Postman for solo developers testing APIs. Send a request,
 read the response, get back to work. No accounts, no sync, no telemetry,
 no workspaces.
 
-> **Status: Phase 2 — core loop.** You can create requests (params,
-> headers, body, auth), send them via the Rust backend, read pretty/raw
-> responses, and they autosave as JSON files. Variables, curl import, and
-> history land in phase 3; CodeMirror editing and cancellation in phase 4.
+> **Status: Phase 3 — variables, curl, history.** Requests also support
+> flat `{{variables}}` substitution at send time, curl import/export, and
+> an automatic history of the last 200 sends (request + response). Next:
+> CodeMirror editing and send cancellation (phase 4).
 
 ## Stack
 
@@ -49,8 +49,15 @@ npm run tauri build  # release bundles into src-tauri/target/release/bundle/
 - ⚠️ Requests, variables, and history (including tokens) live in plaintext
   JSON files on your own machine. Don't commit or share them unredacted.
 
-Coming in phase 3: flat `{{variables}}`, curl import/export, and auto-history
-(last 200 sends).
+- **Variables:** one flat `{{key}}` list (Variables… in the sidebar),
+  substituted in URL/headers/body/auth at send time. Unknown placeholders
+  are sent literally.
+- **Curl:** “Import curl…” pastes a DevTools-style curl command into a
+  scratch request; “Copy curl” (or Ctrl/Cmd+Shift+C) renders the current
+  request back as curl.
+- **History:** every successful send is recorded (last 200, newest first)
+  in `history.json`; click an entry to reload its request *and* response
+  as a scratch request.
 
 ## CI
 

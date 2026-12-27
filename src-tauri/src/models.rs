@@ -134,9 +134,17 @@ pub struct RequestSummary {
     pub url: String,
 }
 
+/// One `{{variable}}` substitution entry (flat list, no environments).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Variable {
+    pub key: String,
+    pub value: String,
+}
+
 /// What the frontend shows after a send. Binary bodies travel base64;
 /// bodies over the preview cap are represented by `too_large` instead.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResponseData {
     pub status: u16,
@@ -147,6 +155,18 @@ pub struct ResponseData {
     pub body_base64: Option<String>,
     pub content_type: Option<String>,
     pub too_large: bool,
+}
+
+/// One sent request plus what came back, as kept in history.json.
+/// The request is the *unsubstituted* definition (with `{{variables}}`),
+/// so re-sending from history resolves against current variable values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub request: ApiRequest,
+    pub response: ResponseData,
 }
 
 #[cfg(test)]

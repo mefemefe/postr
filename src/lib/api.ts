@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ApiRequest, RequestSummary, ResponseData } from "./types";
+import type {
+  ApiRequest,
+  HistoryEntry,
+  RequestSummary,
+  ResponseData,
+  Variable,
+} from "./types";
 
 // One thin wrapper per Tauri command. Components call these, never invoke() directly.
 export const api = {
@@ -10,6 +16,14 @@ export const api = {
   loadScratch: () => invoke<ApiRequest | null>("load_scratch"),
   saveScratch: (request: ApiRequest) => invoke<void>("save_scratch", { request }),
   clearScratch: () => invoke<void>("clear_scratch"),
+  loadVariables: () => invoke<Variable[]>("load_variables"),
+  saveVariables: (variables: Variable[]) =>
+    invoke<void>("save_variables", { variables }),
+  loadHistory: () => invoke<HistoryEntry[]>("load_history"),
+  appendHistory: (entry: HistoryEntry) => invoke<void>("append_history", { entry }),
+  clearHistory: () => invoke<void>("clear_history"),
+  parseCurl: (command: string) => invoke<ApiRequest>("parse_curl", { command }),
+  generateCurl: (request: ApiRequest) => invoke<string>("generate_curl", { request }),
   // The backend times out at 30s, but if the IPC round-trip itself ever
   // wedges, the UI must not sit on "Sending…" forever — race it with a
   // slightly longer deadline and fail visibly instead.

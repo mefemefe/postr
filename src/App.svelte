@@ -7,8 +7,16 @@
     newBlankRequest,
     suggestRequestName,
   } from "./lib/requests";
-  import type { ApiRequest, RequestSummary, ResponseData } from "./lib/types";
+  import type {
+    ApiRequest,
+    HistoryEntry,
+    RequestSummary,
+    ResponseData,
+    Variable,
+  } from "./lib/types";
+  import CurlImportModal from "./lib/CurlImportModal.svelte";
   import RequestEditor from "./lib/RequestEditor.svelte";
+  import VariablesModal from "./lib/VariablesModal.svelte";
   import ResponsePane from "./lib/ResponsePane.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
 
@@ -25,6 +33,11 @@
   let saveState = $state("Ready");
   let bootError = $state<string | null>(null);
   let sidebarCollapsed = $state(false);
+  let historyEntries = $state<HistoryEntry[]>([]);
+  let activeHistoryId = $state<string | null>(null);
+  let variables = $state<Variable[]>([]);
+  let showVariables = $state(false);
+  let showCurlImport = $state(false);
 
   const mode = $derived(activeId ? "named" : "scratch");
   const editorKey = $derived(activeId ?? `scratch:${activeRequest?.id ?? "none"}`);
@@ -36,6 +49,7 @@
   function setActive(request: ApiRequest, id: string | null) {
     activeRequest = request;
     activeId = id;
+    activeHistoryId = null;
     response = null;
     sendError = null;
     saveState = id ? "Saved" : "Scratch (autosaved)";
@@ -59,6 +73,10 @@
   onMount(async () => {
     try {
       await refreshSummaries();
+      // Variables/history are best-effort at boot; a failure there must not
+      // block loading the requests list.
+      variables = await api.loadVariables().catch(() => []);
+      historyEntries = await api.loadHistory().catch(() => []);
       let lastId: string | null = null;
       try {
         lastId = localStorage.getItem(LAST_ACTIVE_KEY) ?? localStorage.getItem(LEGACY_LAST_ACTIVE_KEY);
@@ -176,6 +194,21 @@
     sendError = null;
     try {
       response = await api.sendRequest(cloneRequest(activeRequest));
+      // Record history best-effort: a failed history write must never
+      // turn a successful send into an error.
+      try {
+        const entry: HistoryEntry = {
+          id: crypto.randomUUID(),
+          timestampMs: Date.now(),
+          request: cloneRequest(activeRequest),
+          response: cloneRequest(response),
+        };
+        await api.appendHistory(entry);
+        historyEntries = await api.loadHistory();
+        activeHistoryId = entry.id;
+      } catch {
+        /* ignore */
+      }
     } catch (e) {
       response = null;
       sendError = String(e).replace(/^Error:\s*/, "");
@@ -184,12 +217,92 @@
     }
   }
 
-  // Ctrl/Cmd+Enter sends from anywhere in the window.
+  async function selectHistory(entry: HistoryEntry) {
+    if (
+      !activeId &&
+      activeRequest &&
+      activeRequest.id !== entry.request.id &&
+      hasRequestContent(activeRequest) &&
+      !confirm("Discard the current scratch request and load this history entry?")
+    ) {
+      return;
+    }
+    await flushAutosave();
+    const snapshot = cloneRequest(entry.request);
+    try {
+      await api.saveScratch(cloneRequest(snapshot));
+    } catch {
+      // Non-fatal: next autosave persists it.
+    }
+    setActive(snapshot, null);
+    response = cloneRequest(entry.response);
+    activeHistoryId = entry.id;
+  }
+
+  async function clearHistory() {
+    try {
+      await api.clearHistory();
+      historyEntries = [];
+      activeHistoryId = null;
+    } catch (e) {
+      sendError = String(e);
+    }
+  }
+
+  async function saveVariables(next: Variable[]) {
+    try {
+      await api.saveVariables(next);
+      variables = next;
+      showVariables = false;
+    } catch (e) {
+      sendError = String(e);
+    }
+  }
+
+  async function importCurl(parsed: ApiRequest) {
+    if (
+      !activeId &&
+      activeRequest &&
+      hasRequestContent(activeRequest) &&
+      !confirm("Discard the current scratch request and import this curl command?")
+    ) {
+      return;
+    }
+    await flushAutosave();
+    const request = cloneRequest(parsed);
+    request.id = crypto.randomUUID();
+    try {
+      await api.saveScratch(cloneRequest(request));
+    } catch {
+      // Non-fatal: next autosave persists it.
+    }
+    setActive(request, null);
+    showCurlImport = false;
+  }
+
+  async function copyCurl() {
+    if (!activeRequest) return;
+    try {
+      const curl = await api.generateCurl(cloneRequest(activeRequest));
+      await navigator.clipboard.writeText(curl);
+    } catch (e) {
+      sendError = String(e).replace(/^Error:\s*/, "");
+    }
+  }
+
+  // Ctrl/Cmd+Enter sends; Ctrl/Cmd+Shift+C copies the request as curl.
   $effect(() => {
     function onKeydown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
         void send();
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "c"
+      ) {
+        event.preventDefault();
+        void copyCurl();
       }
     }
     window.addEventListener("keydown", onKeydown);
@@ -202,15 +315,23 @@
     <div class="rail">
       <button type="button" onclick={() => (sidebarCollapsed = false)} title="Show sidebar">»</button>
       <button type="button" onclick={() => void newRequest()} title="New request">＋</button>
+      <button type="button" onclick={() => (showVariables = true)} title="Variables">{"{}"}</button>
+      <button type="button" onclick={() => (showCurlImport = true)} title="Import curl">{">_"}</button>
     </div>
   {:else}
     <Sidebar
       {summaries}
+      history={historyEntries}
       {activeId}
+      {activeHistoryId}
       activeIsScratch={mode === "scratch"}
       onSelect={(id) => void selectNamed(id)}
       onNew={() => void newRequest()}
       onDelete={(id) => void deleteNamed(id)}
+      onSelectHistory={(entry) => void selectHistory(entry)}
+      onClearHistory={() => void clearHistory()}
+      onOpenVariables={() => (showVariables = true)}
+      onImportCurl={() => (showCurlImport = true)}
       onToggleCollapse={() => (sidebarCollapsed = true)}
     />
   {/if}
@@ -231,6 +352,7 @@
           onchange={handleEditorChange}
           onSend={() => void send()}
           onSaveAs={(name) => void saveAs(name)}
+          onCopyCurl={copyCurl}
         >
           {#snippet responsePane()}
             <ResponsePane {response} error={sendError} loading={sending} />
@@ -240,6 +362,21 @@
     {/if}
   </main>
 </div>
+
+{#if showVariables}
+  <VariablesModal
+    {variables}
+    onSave={(next) => void saveVariables(next)}
+    onClose={() => (showVariables = false)}
+  />
+{/if}
+
+{#if showCurlImport}
+  <CurlImportModal
+    onImport={(request) => void importCurl(request)}
+    onClose={() => (showCurlImport = false)}
+  />
+{/if}
 
 <style>
   .shell {

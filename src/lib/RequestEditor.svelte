@@ -14,6 +14,7 @@
     onchange,
     onSend,
     onSaveAs,
+    onCopyCurl,
     responsePane,
   }: {
     request: ApiRequest;
@@ -23,6 +24,7 @@
     onchange: () => void;
     onSend: () => void;
     onSaveAs: (name: string) => void;
+    onCopyCurl: () => Promise<void>;
     responsePane: Snippet;
   } = $props();
 
@@ -80,6 +82,14 @@
     window.addEventListener("pointerup", onUp);
   }
 
+  let copiedCurl = $state(false);
+
+  async function copyCurl() {
+    await onCopyCurl();
+    copiedCurl = true;
+    setTimeout(() => (copiedCurl = false), 1500);
+  }
+
   function onUrlKeydown(event: KeyboardEvent) {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -108,6 +118,9 @@
       />
       <button type="button" class="primary send" disabled={sending} onclick={onSend}>
         {sending ? "Sending…" : "Send ▸"}
+      </button>
+      <button type="button" disabled={sending} onclick={() => void copyCurl()}>
+        {copiedCurl ? "Copied ✓" : "Copy curl"}
       </button>
     </div>
   </div>
