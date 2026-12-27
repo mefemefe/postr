@@ -23,11 +23,16 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
 
     let built = build_request(&client, &request)?;
 
+    // Stage logging (visible in the `tauri dev` terminal) so a stuck send
+    // shows exactly where it stopped. Method + URL only — never headers/body.
+    eprintln!("send: {} {}", request.method, request.url.trim());
+
     let started = Instant::now();
     let response = built
         .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
+    eprintln!("send: response received, reading body…");
     let duration_ms = started.elapsed().as_millis() as u64;
 
     let status = response.status().as_u16();
@@ -73,6 +78,26 @@ pub async fn send_request(request: ApiRequest) -> Result<ResponseData, String> {
     })
 }
 
+/// Add a scheme when the user typed a bare host: `https://` by default
+/// (most APIs are TLS-only now), but plain `http://` for local addresses,
+/// which almost never have certificates.
+fn normalize_url(raw: &str) -> String {
+    let url = raw.trim();
+    if url.is_empty() || url.contains("://") {
+        return url.to_string();
+    }
+    let host = url.split(['/', '?', '#']).next().unwrap_or(url);
+    let is_local = host == "localhost"
+        || host.starts_with("localhost:")
+        || host.starts_with("127.")
+        || host.starts_with("[::1]");
+    if is_local {
+        format!("http://{url}")
+    } else {
+        format!("https://{url}")
+    }
+}
+
 /// Turn the stored request definition into a reqwest builder. Kept separate
 /// from `send_request` so tests can inspect the built request without a server.
 fn build_request(
@@ -81,12 +106,12 @@ fn build_request(
 ) -> Result<reqwest::RequestBuilder, String> {
     let method = Method::from_str(&request.method.to_uppercase())
         .map_err(|e| format!("invalid method {:?}: {e}", request.method))?;
-    let url = request.url.trim();
+    let url = normalize_url(&request.url);
     if url.is_empty() {
         return Err("enter a URL first".to_string());
     }
 
-    let mut builder = client.request(method, url);
+    let mut builder = client.request(method, url.as_str());
 
     let params: Vec<(&str, &str)> = request
         .params
@@ -300,6 +325,30 @@ mod tests {
         assert!(!response.too_large);
         assert!(received_by_server.contains("POST /echo"), "server saw: {received_by_server}");
         assert!(received_by_server.contains("application/json"), "server saw: {received_by_server}");
+    }
+
+    #[test]
+    fn bare_hosts_get_https_and_local_hosts_get_http() {
+        assert_eq!(normalize_url("google.com"), "https://google.com");
+        assert_eq!(normalize_url("api.example.com/v1?x=1"), "https://api.example.com/v1?x=1");
+        assert_eq!(normalize_url("localhost:3000/api"), "http://localhost:3000/api");
+        assert_eq!(normalize_url("127.0.0.1:8080"), "http://127.0.0.1:8080");
+        assert_eq!(normalize_url("https://example.com"), "https://example.com");
+        assert_eq!(normalize_url("  http://example.com  "), "http://example.com");
+        assert_eq!(normalize_url(""), "");
+    }
+
+    #[test]
+    fn bare_host_request_builds_with_https_url() {
+        let mut request = sample_request();
+        request.url = "google.com".to_string();
+
+        let built = build_request(&reqwest::Client::new(), &request)
+            .unwrap()
+            .build()
+            .unwrap();
+
+        assert_eq!(built.url().as_str(), "https://google.com/");
     }
 
     #[test]

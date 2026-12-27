@@ -242,6 +242,8 @@
 <style>
   .shell {
     display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
     height: 100vh;
     overflow: hidden;
   }

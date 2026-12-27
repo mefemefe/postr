@@ -90,22 +90,6 @@
 
 <div class="editor">
   <div class="toolbar">
-    <div class="name-row">
-      <input
-        type="text"
-        bind:value={request.name}
-        oninput={onchange}
-        placeholder={mode === "scratch" ? "Name (used when you Save as…)" : "Request name"}
-        class="name-input"
-        aria-label="Request name"
-      />
-      <span class="muted save-state">{saveState}</span>
-      <span class="spacer"></span>
-      {#if mode === "scratch"}
-        <button type="button" onclick={openSaveAs}>Save as…</button>
-      {/if}
-    </div>
-
     <div class="url-row">
       <select bind:value={request.method} oninput={onchange} aria-label="Method" class="method-select">
         {#each METHODS as method (method)}
@@ -145,6 +129,19 @@
     <button type="button" class={tab === "auth" ? "active" : ""} onclick={() => (tab = "auth")}>
       Auth{#if request.auth.kind !== "none"} · {request.auth.kind}{/if}
     </button>
+    <span class="spacer"></span>
+    <input
+      type="text"
+      bind:value={request.name}
+      oninput={onchange}
+      placeholder={mode === "scratch" ? "Name (used when you Save as…)" : "Request name"}
+      class="name-input"
+      aria-label="Request name"
+    />
+    <span class="muted save-state">{saveState}</span>
+    {#if mode === "scratch"}
+      <button type="button" onclick={openSaveAs}>Save as…</button>
+    {/if}
   </div>
 
   <div
@@ -213,7 +210,6 @@
     border-bottom: 1px solid var(--border);
   }
 
-  .name-row,
   .url-row {
     display: flex;
     align-items: center;
@@ -221,7 +217,7 @@
   }
 
   .name-input {
-    width: 16rem;
+    width: 13rem;
     font-weight: 600;
   }
 
@@ -250,8 +246,9 @@
 
   .tabs {
     display: flex;
+    align-items: center;
     gap: 0.25rem;
-    padding: 0.5rem 0.75rem 0;
+    padding: 0.5rem 0.75rem 0.45rem;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
   }
