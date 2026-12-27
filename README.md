@@ -54,5 +54,8 @@ Coming in phase 3: flat `{{variables}}`, curl import/export, and auto-history
 
 ## CI
 
-`.github/workflows/build.yml` builds release bundles on Ubuntu, macOS, and
-Windows for every push/PR, so “it only builds on my machine” is caught early.
+`.github/workflows/ci.yml` runs a fast Ubuntu gate on every push/PR
+(`svelte-check`, `cargo fmt`/`clippy`, `cargo test`), and only then builds
+release bundles on Ubuntu, macOS, and Windows — so broken code is caught
+before spending minutes on three release builds, and “it only builds on my
+machine” is caught early.
