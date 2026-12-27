@@ -1015,4 +1015,200 @@ mod tests {
         // Already-schemed input is returned verbatim (case included).
         assert_eq!(normalize_url("HTTP://example.com"), "HTTP://example.com");
     }
+
+    // -- variable substitution edge cases ----------------------------------------
+
+    #[test]
+    fn variables_substitute_param_and_multipart_metadata() {
+        let mut request = sample_request();
+        request.params = vec![kv("{{ p_key }}", "{{ p_value }}", true)];
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![
+                MultipartField {
+                    key: "{{mk}}".to_string(),
+                    value: "{{mv}}".to_string(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                MultipartField {
+                    key: "doc".to_string(),
+                    enabled: true,
+                    is_file: true,
+                    file_name: "{{fname}}".to_string(),
+                    content_base64: STANDARD.encode("{{token}}"),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: "p_key".to_string(),
+                    value: "page".to_string(),
+                },
+                Variable {
+                    key: "p_value".to_string(),
+                    value: "2".to_string(),
+                },
+                Variable {
+                    key: "mk".to_string(),
+                    value: "note".to_string(),
+                },
+                Variable {
+                    key: "mv".to_string(),
+                    value: "hi".to_string(),
+                },
+                Variable {
+                    key: "fname".to_string(),
+                    value: "notes.txt".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(request.params[0].key, "page");
+        assert_eq!(request.params[0].value, "2");
+        assert_eq!(request.body.multipart_fields[0].key, "note");
+        assert_eq!(request.body.multipart_fields[0].value, "hi");
+        assert_eq!(request.body.multipart_fields[1].file_name, "notes.txt");
+    }
+
+    /// Security-relevant invariant: a variable value must never leak into
+    /// (or be substituted through) uploaded file bytes.
+    #[test]
+    fn variables_never_substitute_file_contents() {
+        let mut request = sample_request();
+        let original = STANDARD.encode("{{token}}");
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![MultipartField {
+                key: "doc".to_string(),
+                value: String::new(),
+                enabled: true,
+                is_file: true,
+                file_name: "f.txt".to_string(),
+                content_base64: original.clone(),
+            }],
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[Variable {
+                key: "token".to_string(),
+                value: "s3cret".to_string(),
+            }],
+        );
+
+        assert_eq!(request.body.multipart_fields[0].content_base64, original);
+        assert_eq!(
+            STANDARD
+                .decode(&request.body.multipart_fields[0].content_base64)
+                .unwrap(),
+            b"{{token}}"
+        );
+    }
+
+    #[test]
+    fn variables_substitute_basic_auth_fields() {
+        let mut request = sample_request();
+        request.auth = RequestAuth {
+            kind: AuthKind::Basic,
+            username: "{{ user }}".to_string(),
+            password: "{{pass}}".to_string(),
+            ..Default::default()
+        };
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: "user".to_string(),
+                    value: "alice".to_string(),
+                },
+                Variable {
+                    key: "pass".to_string(),
+                    value: "s3cret".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(request.auth.username, "alice");
+        assert_eq!(request.auth.password, "s3cret");
+    }
+
+    #[test]
+    fn empty_key_variables_are_ignored() {
+        let mut request = sample_request();
+        request.url = "https://{{}}/x".to_string();
+
+        apply_variables(
+            &mut request,
+            &[
+                Variable {
+                    key: String::new(),
+                    value: "boom".to_string(),
+                },
+                Variable {
+                    key: "host".to_string(),
+                    value: "api.example.com".to_string(),
+                },
+            ],
+        );
+
+        // The empty-key variable must not rewrite `{{}}` into anything.
+        assert_eq!(request.url, "https://{{}}/x");
+    }
+
+    #[test]
+    fn self_referencing_variable_values_do_not_recurse() {
+        let mut request = sample_request();
+        request.url = "{{x}}".to_string();
+
+        apply_variables(
+            &mut request,
+            &[Variable {
+                key: "x".to_string(),
+                value: "{{x}}".to_string(),
+            }],
+        );
+
+        // `replace` is single-pass, so the placeholder survives verbatim and
+        // substitution terminates instead of looping.
+        assert_eq!(request.url, "{{x}}");
+    }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): substitution walks the
+    /// variable list sequentially, so a value that itself contains
+    /// `{{other}}` is re-substituted when a later variable matches — the
+    /// result depends on the order of the variable list. The follow-up makes
+    /// substitution single-pass (values are emitted verbatim, never rescanned).
+    #[test]
+    fn substitution_order_changes_the_result_known_bug() {
+        let greeting = Variable {
+            key: "greeting".to_string(),
+            value: "{{name}}".to_string(),
+        };
+        let name = Variable {
+            key: "name".to_string(),
+            value: "world".to_string(),
+        };
+
+        let mut chained = sample_request();
+        chained.url = "{{greeting}}".to_string();
+        apply_variables(&mut chained, &[greeting.clone(), name.clone()]);
+
+        let mut unchained = sample_request();
+        unchained.url = "{{greeting}}".to_string();
+        apply_variables(&mut unchained, &[name, greeting]);
+
+        // Forward order chains through to "world"; reverse order stops at the
+        // literal placeholder. Same input, different answers — that is the
+        // bug, pinned until the follow-up fix.
+        assert_eq!(chained.url, "world");
+        assert_eq!(unchained.url, "{{name}}");
+    }
 }

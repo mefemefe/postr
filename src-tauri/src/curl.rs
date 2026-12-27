@@ -601,7 +601,7 @@ fn shell_split(input: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::RequestBody;
+    use crate::models::{MultipartField, RequestBody};
 
     #[test]
     fn parses_browser_style_get_with_headers() {
@@ -710,5 +710,444 @@ mod tests {
         assert!(parse_curl("wget https://example.com").is_err());
         assert!(parse_curl("curl -X GET").is_err());
         assert!(parse_curl("curl 'https://example.com").is_err());
+    }
+
+    // -- parser edge cases ------------------------------------------------------
+
+    #[test]
+    fn line_continuations_reach_the_parser() {
+        // A literal backslash+newline, the shape DevTools "Copy as cURL"
+        // emits. Written as `\\` + `\n` so *Rust* does not swallow the
+        // continuation at compile time the way a bare `\`<newline> would.
+        let request = parse_curl(
+            "curl \\\n  'https://api.example.com/things' \\\n  -H 'accept: application/json'",
+        )
+        .unwrap();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "https://api.example.com/things");
+        assert_eq!(request.headers.len(), 1);
+        assert_eq!(request.headers[0].key, "accept");
+    }
+
+    #[test]
+    fn get_flag_moves_data_into_query_params_and_drops_the_body() {
+        let request =
+            parse_curl("curl -G 'https://example.com/search' -d 'q=postr&lang=en'").unwrap();
+        assert_eq!(request.body.kind, BodyKind::None);
+        assert_eq!(request.url, "https://example.com/search");
+        let keys: Vec<&str> = request.params.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["q", "lang"]);
+        assert_eq!(request.params[0].value, "postr");
+        assert_eq!(request.params[1].value, "en");
+        // KNOWN BUG (fix lands in a follow-up PR): real curl forces GET with
+        // -G unless -X explicitly overrides. This parser infers POST from the
+        // data's presence; pinned here so that PR flips this assertion.
+        assert_eq!(request.method, "POST");
+    }
+
+    #[test]
+    fn get_flag_decodes_urlencoded_params() {
+        let request = parse_curl(
+            "curl -G 'https://example.com/s' --data-urlencode 'q=hello world' --data-urlencode 'page=2'",
+        )
+        .unwrap();
+        assert_eq!(request.params.len(), 2);
+        assert_eq!(request.params[0].key, "q");
+        assert_eq!(request.params[0].value, "hello world");
+        assert_eq!(request.params[1].value, "2");
+        assert_eq!(request.body.kind, BodyKind::None);
+    }
+
+    #[test]
+    fn missing_upload_file_fails_with_a_clear_error() {
+        let path = std::env::temp_dir().join(format!("postr-missing-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let err = parse_curl(&format!(
+            "curl -F doc=@{} https://example.com/up",
+            path.display()
+        ))
+        .err()
+        .unwrap();
+        assert!(err.contains("could not read upload file"), "{err}");
+    }
+
+    #[test]
+    fn form_field_modifiers_are_stripped_from_file_paths() {
+        let file_name = format!("postr-modifiers-{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(&file_name);
+        std::fs::write(&path, "typed").unwrap();
+
+        let request = parse_curl(&format!(
+            "curl -F doc=@{};type=text/plain https://example.com/up",
+            path.display()
+        ))
+        .unwrap();
+        let field = &request.body.multipart_fields[0];
+        assert!(field.is_file);
+        assert_eq!(field.file_name, file_name);
+        assert_eq!(STANDARD.decode(&field.content_base64).unwrap(), b"typed");
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn malformed_form_field_and_header_are_rejected() {
+        let err = parse_curl("curl -F noequals https://example.com/up")
+            .err()
+            .unwrap();
+        assert!(err.contains("could not parse form field"), "{err}");
+
+        let err = parse_curl("curl -H 'X-Broken' https://example.com")
+            .err()
+            .unwrap();
+        assert!(err.contains("could not parse header"), "{err}");
+    }
+
+    #[test]
+    fn cookie_user_agent_and_referer_become_headers() {
+        let request = parse_curl(
+            "curl 'https://example.com' -b 'session=abc' -A 'postr/1.0' -e 'https://ref.dev'",
+        )
+        .unwrap();
+        let keys: Vec<&str> = request.headers.iter().map(|h| h.key.as_str()).collect();
+        assert_eq!(keys, ["Cookie", "User-Agent", "Referer"]);
+        assert_eq!(request.headers[0].value, "session=abc");
+        assert_eq!(request.headers[1].value, "postr/1.0");
+        assert_eq!(request.headers[2].value, "https://ref.dev");
+    }
+
+    #[test]
+    fn combined_short_flags_are_understood() {
+        let request = parse_curl(
+            r#"curl -XPOST https://example.com/w -H'X-Test: yes' -d'{"a":1}' -ualice:pw"#,
+        )
+        .unwrap();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.headers[0].key, "X-Test");
+        assert_eq!(request.headers[0].value, "yes");
+        assert_eq!(request.body.kind, BodyKind::Json);
+        assert_eq!(request.body.content, r#"{"a":1}"#);
+        assert_eq!(request.auth.username, "alice");
+        assert_eq!(request.auth.password, "pw");
+    }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): the combined-short-flag arm
+    /// only knows X/d/H/F/u/b, so attached forms `-A…` and `-e…` fall into
+    /// the ignore arm and produce no User-Agent/Referer header (the spaced
+    /// `-A '…'` / `-e '…'` forms do work). Pinned until the arm grows A/e.
+    #[test]
+    fn attached_user_agent_and_referer_flags_are_ignored_known_bug() {
+        let request = parse_curl("curl -Apostr/1.0 -ehttps://ref.dev https://x.dev").unwrap();
+        assert_eq!(request.url, "https://x.dev");
+        assert!(request.headers.is_empty(), "{:?}", request.headers);
+    }
+
+    #[test]
+    fn transport_knobs_are_ignored_but_their_values_are_not_mistaken_for_the_url() {
+        let request =
+            parse_curl("curl --compressed --max-time 5 -o out.json 'https://example.com/api' -sSL")
+                .unwrap();
+        assert_eq!(request.url, "https://example.com/api");
+        assert_eq!(request.method, "GET");
+    }
+
+    #[test]
+    fn a_second_positional_argument_is_rejected() {
+        let err = parse_curl("curl https://a.dev https://b.dev")
+            .err()
+            .unwrap();
+        assert!(err.contains("unexpected extra argument"), "{err}");
+    }
+
+    #[test]
+    fn data_that_is_neither_json_nor_form_pairs_stays_raw() {
+        let request = parse_curl("curl 'https://example.com' -d 'plain words here'").unwrap();
+        assert_eq!(request.body.kind, BodyKind::Raw);
+        assert_eq!(request.body.content, "plain words here");
+    }
+
+    #[test]
+    fn plus_json_content_type_marks_other_payloads_as_json() {
+        let request = parse_curl(
+            "curl 'https://example.com' -H 'Content-Type: application/vnd.api+json' -d 'name=gear'",
+        )
+        .unwrap();
+        assert_eq!(request.body.kind, BodyKind::Json);
+        assert_eq!(request.body.content, "name=gear");
+    }
+
+    // -- shell_split unit tests --------------------------------------------------
+
+    #[test]
+    fn shell_split_handles_quotes_and_backslash_escapes() {
+        // The backslash in `x\ y` escapes the space so it stays inside one word.
+        let tokens = shell_split("curl 'a b' \"c d\" x\\ y").unwrap();
+        assert_eq!(tokens, ["curl", "a b", "c d", "x y"]);
+    }
+
+    #[test]
+    fn shell_split_follows_double_quote_escape_rules() {
+        // Inside double quotes only " \ $ ` lose meaning after a backslash;
+        // everything else keeps it (shell semantics).
+        let tokens = shell_split(r#"curl "a\nb" "c\"d" "e$f""#).unwrap();
+        assert_eq!(tokens, ["curl", "a\\nb", "c\"d", "e$f"]);
+    }
+
+    #[test]
+    fn shell_split_expands_ansi_c_quoting() {
+        let tokens = shell_split(r#"curl $'a\nb\tc'"#).unwrap();
+        assert_eq!(tokens, ["curl", "a\nb\tc"]);
+    }
+
+    #[test]
+    fn shell_split_rejects_unterminated_quotes() {
+        assert!(
+            shell_split("curl 'abc")
+                .err()
+                .unwrap()
+                .contains("unterminated single quote")
+        );
+        assert!(
+            shell_split("curl \"abc")
+                .err()
+                .unwrap()
+                .contains("unterminated double quote")
+        );
+        assert!(
+            shell_split(r#"curl $'abc"#)
+                .err()
+                .unwrap()
+                .contains("unterminated")
+        );
+    }
+
+    #[test]
+    fn shell_split_joins_adjacent_quoting_and_keeps_trailing_backslash() {
+        assert_eq!(shell_split("curl a'b c'd").unwrap(), ["curl", "ab cd"]);
+        assert_eq!(shell_split("curl a\\").unwrap(), ["curl", "a\\"]);
+    }
+
+    // -- encoding helpers ----------------------------------------------------------
+
+    #[test]
+    fn percent_decode_handles_escapes_plus_and_invalid_sequences() {
+        assert_eq!(percent_decode("%C3%A9", true), "é");
+        assert_eq!(percent_decode("a+b", true), "a b");
+        assert_eq!(percent_decode("a+b", false), "a+b");
+        assert_eq!(percent_decode("100%zz", false), "100%zz");
+        assert_eq!(percent_decode("trail%", false), "trail%");
+    }
+
+    #[test]
+    fn percent_encode_keeps_unreserved_characters() {
+        assert_eq!(percent_encode("aZ0-_.~ /?&"), "aZ0-_.~%20%2F%3F%26");
+    }
+
+    #[test]
+    fn parse_pairs_skips_empty_segments_and_tolerates_missing_values() {
+        let pairs = parse_pairs("a=1&&b&=2");
+        assert_eq!(pairs.len(), 3);
+        assert_eq!((pairs[0].key.as_str(), pairs[0].value.as_str()), ("a", "1"));
+        assert_eq!((pairs[1].key.as_str(), pairs[1].value.as_str()), ("b", ""));
+        assert_eq!((pairs[2].key.as_str(), pairs[2].value.as_str()), ("", "2"));
+    }
+
+    // -- generator edge cases --------------------------------------------------------
+
+    #[test]
+    fn generate_curl_rejects_empty_url() {
+        let err = generate_curl(ApiRequest::default()).err().unwrap();
+        assert!(err.contains("enter a URL first"), "{err}");
+    }
+
+    #[test]
+    fn generate_curl_appends_enabled_params_percent_encoded() {
+        let mut request = ApiRequest {
+            url: "https://x.dev/s".to_string(),
+            ..Default::default()
+        };
+        request.params = vec![
+            KvEntry {
+                key: "q".to_string(),
+                value: "hello world".to_string(),
+                enabled: true,
+            },
+            KvEntry {
+                key: "off".to_string(),
+                value: "1".to_string(),
+                enabled: false,
+            },
+            KvEntry {
+                key: String::new(),
+                value: "x".to_string(),
+                enabled: true,
+            },
+        ];
+        let generated = generate_curl(request).unwrap();
+        assert!(
+            generated.contains("https://x.dev/s?q=hello%20world"),
+            "{generated}"
+        );
+        assert!(!generated.contains("off=1"), "{generated}");
+
+        let mut with_query = ApiRequest {
+            url: "https://x.dev/s?a=1".to_string(),
+            ..Default::default()
+        };
+        with_query.params = vec![KvEntry {
+            key: "page".to_string(),
+            value: "2".to_string(),
+            enabled: true,
+        }];
+        let generated = generate_curl(with_query).unwrap();
+        assert!(
+            generated.contains("https://x.dev/s?a=1&page=2"),
+            "{generated}"
+        );
+    }
+
+    /// KNOWN BUG (fix lands in a follow-up PR): `append_params` appends the
+    /// query after everything, so a URL with a `#fragment` ends up with the
+    /// params *inside* the fragment. Pinned until the fix splits on `#`.
+    #[test]
+    fn generated_params_land_inside_a_url_fragment_known_bug() {
+        let mut request = ApiRequest {
+            url: "https://x.dev/page#section".to_string(),
+            ..Default::default()
+        };
+        request.params = vec![KvEntry {
+            key: "q".to_string(),
+            value: "postr".to_string(),
+            enabled: true,
+        }];
+        let generated = generate_curl(request).unwrap();
+        assert!(
+            generated.contains("https://x.dev/page#section?q=postr"),
+            "{generated}"
+        );
+
+        let mut both = ApiRequest {
+            url: "https://x.dev/p?a=1#s".to_string(),
+            ..Default::default()
+        };
+        both.params = vec![KvEntry {
+            key: "page".to_string(),
+            value: "2".to_string(),
+            enabled: true,
+        }];
+        let generated = generate_curl(both).unwrap();
+        assert!(
+            generated.contains("https://x.dev/p?a=1#s&page=2"),
+            "{generated}"
+        );
+    }
+
+    #[test]
+    fn generate_curl_renders_auth_kinds() {
+        let mut request = ApiRequest {
+            url: "https://x.dev".to_string(),
+            ..Default::default()
+        };
+        request.auth = RequestAuth {
+            kind: AuthKind::Bearer,
+            token: "abc123".to_string(),
+            ..Default::default()
+        };
+        let generated = generate_curl(request.clone()).unwrap();
+        assert!(
+            generated.contains("-H 'Authorization: Bearer abc123'"),
+            "{generated}"
+        );
+
+        request.auth = RequestAuth {
+            kind: AuthKind::Basic,
+            username: "alice".to_string(),
+            password: "s3cret".to_string(),
+            ..Default::default()
+        };
+        let generated = generate_curl(request).unwrap();
+        assert!(generated.contains("--user 'alice:s3cret'"), "{generated}");
+    }
+
+    #[test]
+    fn generate_curl_renders_form_and_multipart_fields() {
+        let mut request = ApiRequest {
+            url: "https://x.dev".to_string(),
+            ..Default::default()
+        };
+        request.body = RequestBody {
+            kind: BodyKind::Form,
+            fields: vec![
+                KvEntry {
+                    key: "a".to_string(),
+                    value: "1".to_string(),
+                    enabled: true,
+                },
+                KvEntry {
+                    key: "b".to_string(),
+                    value: "2".to_string(),
+                    enabled: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let generated = generate_curl(request.clone()).unwrap();
+        assert!(generated.contains("--data-urlencode 'a=1'"), "{generated}");
+        assert!(!generated.contains("b=2"), "{generated}");
+
+        request.body = RequestBody {
+            kind: BodyKind::Multipart,
+            multipart_fields: vec![
+                MultipartField {
+                    key: "note".to_string(),
+                    value: "hi".to_string(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                // is_file with no file_name falls back to "upload".
+                MultipartField {
+                    key: "file".to_string(),
+                    enabled: true,
+                    is_file: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let generated = generate_curl(request).unwrap();
+        assert!(generated.contains("--form 'note=hi'"), "{generated}");
+        assert!(generated.contains("--form 'file=@upload'"), "{generated}");
+    }
+
+    #[test]
+    fn form_body_round_trips_through_generate_and_parse() {
+        let request = ApiRequest {
+            method: "POST".to_string(),
+            url: "https://x.dev/submit".to_string(),
+            body: RequestBody {
+                kind: BodyKind::Form,
+                fields: vec![
+                    KvEntry {
+                        key: "a".to_string(),
+                        value: "1".to_string(),
+                        enabled: true,
+                    },
+                    KvEntry {
+                        key: "b".to_string(),
+                        value: "hello world".to_string(),
+                        enabled: true,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let parsed = parse_curl(&generate_curl(request).unwrap()).unwrap();
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.body.kind, BodyKind::Form);
+        assert_eq!(parsed.body.fields.len(), 2);
+        assert_eq!(parsed.body.fields[0].key, "a");
+        assert_eq!(parsed.body.fields[1].value, "hello world");
     }
 }

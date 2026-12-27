@@ -291,6 +291,78 @@ mod tests {
         assert!(!serialized.contains("duration_ms"), "{serialized}");
     }
 
+    /// Variables are a flat `[{key, value}]` list on the wire; the frontend
+    /// edits them directly, so the shape must not drift.
+    #[test]
+    fn variable_json_is_a_flat_key_value_pair() {
+        let parsed: Vec<Variable> =
+            serde_json::from_str(r#"[{"key": "baseUrl", "value": "https://x.dev"}]"#).unwrap();
+        assert_eq!(parsed[0].key, "baseUrl");
+        assert_eq!(parsed[0].value, "https://x.dev");
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap(),
+            r#"[{"key":"baseUrl","value":"https://x.dev"}]"#
+        );
+    }
+
+    /// History entries embed the *unsubstituted* request plus the response;
+    /// `timestampMs` is camelCased for the frontend and the whole entry must
+    /// survive a serialize/deserialize round trip (history.json reload).
+    #[test]
+    fn history_entry_round_trips_with_camel_case_timestamp() {
+        let entry = HistoryEntry {
+            id: "h1".to_string(),
+            timestamp_ms: 1_700_000_000_123,
+            request: ApiRequest {
+                version: 1,
+                id: "r1".to_string(),
+                name: "Ping".to_string(),
+                method: "GET".to_string(),
+                url: "https://x.dev/{{base}}".to_string(),
+                ..Default::default()
+            },
+            response: ResponseData {
+                status: 200,
+                headers: Vec::new(),
+                duration_ms: 5,
+                size_bytes: 2,
+                body_text: Some("ok".to_string()),
+                body_base64: None,
+                content_type: Some("text/plain".to_string()),
+                too_large: false,
+            },
+        };
+
+        let serialized = serde_json::to_string(&entry).unwrap();
+        assert!(
+            serialized.contains("\"timestampMs\":1700000000123"),
+            "{serialized}"
+        );
+        assert!(!serialized.contains("timestamp_ms"), "{serialized}");
+
+        let back: HistoryEntry = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(back.timestamp_ms, 1_700_000_000_123);
+        assert_eq!(back.request.url, "https://x.dev/{{base}}");
+        assert_eq!(back.response.body_text.as_deref(), Some("ok"));
+    }
+
+    /// History reload depends on `ResponseData: Deserialize` with optional
+    /// body fields as `null`; a missing required field must fail loudly.
+    #[test]
+    fn response_data_deserializes_with_null_bodies_and_rejects_missing_fields() {
+        let parsed: ResponseData = serde_json::from_str(
+            r#"{"status": 204, "headers": [], "durationMs": 3, "sizeBytes": 0,
+                "bodyText": null, "bodyBase64": null, "contentType": null,
+                "tooLarge": false}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.status, 204);
+        assert!(parsed.body_text.is_none());
+        assert!(parsed.body_base64.is_none());
+
+        assert!(serde_json::from_str::<ResponseData>(r#"{"status": 200}"#).is_err());
+    }
+
     #[test]
     fn unknown_kind_and_missing_required_fields_are_rejected() {
         let unknown_kind = r#"{

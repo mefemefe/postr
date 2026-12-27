@@ -157,6 +157,47 @@ mod tests {
         assert!(checked_request_filename("../evil").is_err());
         assert!(checked_request_filename("a/b").is_err());
         assert!(checked_request_filename("").is_err());
+        // Windows separators and parent references are rejected too.
+        assert!(checked_request_filename("a\\b").is_err());
+        assert!(checked_request_filename("..").is_err());
+    }
+
+    /// The lenient history loader falls back to empty on unreadable files;
+    /// the underlying `read_json` contract (missing -> None, corrupt -> Err)
+    /// is what makes that possible, so pin it here without an AppHandle.
+    #[test]
+    fn read_json_distinguishes_missing_from_corrupt() {
+        let dir = std::env::temp_dir().join(format!("postr-read-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("nope.json");
+        assert!(read_json::<Vec<HistoryEntry>>(&missing).unwrap().is_none());
+
+        let corrupt = dir.join("corrupt.json");
+        std::fs::write(&corrupt, "{ not json").unwrap();
+        assert!(read_json::<Vec<HistoryEntry>>(&corrupt).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Atomic writes must create missing parent directories (variables.json /
+    /// history.json live directly in the app-data dir, but the requests/
+    /// subdir may not exist yet on a fresh install).
+    #[test]
+    fn atomic_write_creates_missing_parent_dirs() {
+        let dir = std::env::temp_dir().join(format!("postr-atomic-{}", std::process::id()));
+        let path = dir.join("nested").join("deep").join("variables.json");
+        std::fs::remove_dir_all(&dir).ok();
+
+        let variables = vec![Variable {
+            key: "baseUrl".to_string(),
+            value: "https://x.dev".to_string(),
+        }];
+        write_json_atomic(&path, &variables).unwrap();
+
+        let loaded: Vec<Variable> = read_json(&path).unwrap().unwrap();
+        assert_eq!(loaded[0].key, "baseUrl");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
