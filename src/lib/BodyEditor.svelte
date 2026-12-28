@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { BodyKind, MultipartField, RequestBody } from "./types";
   import { newKv, newMultipartField } from "./requests";
+  import CodeEditor from "./CodeEditor.svelte";
   import KvEditor from "./KvEditor.svelte";
 
   let {
@@ -86,13 +87,13 @@
   </div>
 
   {#if body.kind === "json" || body.kind === "raw"}
-    <textarea
+    <CodeEditor
       bind:value={body.content}
-      oninput={() => onchange?.()}
-      spellcheck="false"
-      class="mono content"
+      language={body.kind === "json" ? "json" : "text"}
+      label={body.kind === "json" ? "JSON body" : "Raw body"}
       placeholder={body.kind === "json" ? '{\n  "key": "value"\n}' : "Raw body…"}
-    ></textarea>
+      {onchange}
+    />
     {#if body.kind === "json"}
       <div class="row">
         <button type="button" onclick={formatJson}>Format JSON</button>
@@ -172,13 +173,6 @@
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);
-  }
-
-  .content {
-    flex: 1;
-    min-height: 8rem;
-    resize: vertical;
-    line-height: 1.45;
   }
 
   .row {
