@@ -1,0 +1,174 @@
+import { expect, test } from "@playwright/test";
+import type { ApiRequest } from "../src/lib/types";
+import { getMockCalls, installTauriMock } from "./tauri-mock";
+
+function makeRequest(overrides: Partial<ApiRequest> = {}): ApiRequest {
+  return {
+    version: 1,
+    id: "req-1",
+    name: "Get users",
+    method: "GET",
+    url: "https://api.example.com/users",
+    params: [],
+    headers: [],
+    body: { kind: "none", content: "", fields: [], multipartFields: [] },
+    auth: { kind: "none", token: "", username: "", password: "" },
+    ...overrides,
+  };
+}
+
+test("boots in scratch mode when no requests exist", async ({ page }) => {
+  await installTauriMock(page);
+  await page.goto("/");
+
+  await expect(page.getByText("No saved requests yet.")).toBeVisible();
+  await expect(page.getByText(/Scratch request/)).toBeVisible();
+  await expect(page.getByLabel("URL")).toBeFocused();
+});
+
+test("sends a request, displays pretty response, and records history", async ({ page }) => {
+  await installTauriMock(page, {
+    sendResponse: {
+      status: 201,
+      headers: [{ key: "x-request-id", value: "abc-123", enabled: true }],
+      durationMs: 84,
+      sizeBytes: 24,
+      bodyText: '{"id":1,"created":true}',
+      bodyBase64: null,
+      contentType: "application/json",
+      tooLarge: false,
+    },
+  });
+  await page.goto("/");
+
+  await page.getByLabel("Method").selectOption("POST");
+  await page.getByLabel("URL").fill("https://api.example.com/users");
+  await page.getByRole("button", { name: "Send ▸" }).click();
+
+  await expect(page.locator(".response .status")).toHaveText("201");
+  await expect(page.locator(".response .body")).toContainText('"created": true');
+
+  // Toggle raw JSON view
+  await page.getByRole("button", { name: "Raw" }).click();
+  await expect(page.locator(".response .body")).toHaveText('{"id":1,"created":true}');
+
+  // Expand response headers
+  await page.getByText("Response headers (1)").click();
+  await expect(page.getByText("abc-123")).toBeVisible();
+
+  // Verify history entry appears and can be cleared
+  await page.getByRole("button", { name: /History/ }).click();
+  await expect(page.locator(".sidebar .item")).toHaveCount(1);
+  await expect(page.locator(".sidebar .item")).toContainText("POST");
+  await expect(page.locator(".sidebar .item")).toContainText("201");
+
+  await page.getByRole("button", { name: "Clear history" }).click();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.getByText(/Nothing sent yet/)).toBeVisible();
+});
+
+test("shows an error box when send_request fails", async ({ page }) => {
+  await installTauriMock(page, {
+    sendError: "connection refused",
+  });
+  await page.goto("/");
+
+  await page.getByLabel("URL").fill("http://127.0.0.1:9999/nope");
+  await page.getByRole("button", { name: "Send ▸" }).click();
+
+  await expect(page.getByText("Request failed")).toBeVisible();
+  await expect(page.getByText("connection refused")).toBeVisible();
+});
+
+test("saves a scratch request, switches between requests, and deletes", async ({ page }) => {
+  const existing = makeRequest({
+    id: "existing-1",
+    name: "Health check",
+    method: "GET",
+    url: "https://api.example.com/health",
+  });
+  const scratch = makeRequest({
+    id: "scratch-1",
+    name: "",
+    method: "POST",
+    url: "https://api.example.com/orders",
+  });
+  await installTauriMock(page, { requests: [existing], scratch });
+  await page.goto("/");
+
+  // App boots onto the existing request
+  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/health");
+
+  // Start a new scratch request and save it
+  await page.getByTitle("New request").click();
+  await page.getByLabel("Method").selectOption("POST");
+  await page.getByLabel("URL").fill("https://api.example.com/orders");
+  await page.getByRole("button", { name: "Save as…" }).click();
+
+  const saveDialog = page.locator("form.modal");
+  await expect(saveDialog).toBeVisible();
+  await saveDialog.getByLabel("Name").fill("Create order");
+  await saveDialog.getByRole("button", { name: "Save request" }).click();
+
+  await expect(page.locator(".sidebar .item", { hasText: "Create order" })).toBeVisible();
+
+  // Switch back to existing request
+  await page.locator(".sidebar .open", { hasText: "Health check" }).click();
+  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/health");
+
+  // Delete "Create order" via inline confirmation
+  await page.getByLabel("Delete Create order").click();
+  await page.locator(".confirm").getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator(".sidebar .item", { hasText: "Create order" })).toHaveCount(0);
+});
+
+test("adds and saves variables through the modal", async ({ page }) => {
+  await installTauriMock(page, {
+    variables: [{ key: "baseUrl", value: "https://api.example.com" }],
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Variables…" }).click();
+  await page.getByRole("button", { name: "+ Add variable" }).click();
+
+  const keys = page.getByLabel("Variable key");
+  const values = page.getByLabel("Variable value");
+  await keys.nth(1).fill("token");
+  await values.nth(1).fill("secret-123");
+  await page.getByRole("button", { name: "Save variables" }).click();
+
+  const calls = await getMockCalls(page);
+  const saveCall = calls.find((c) => c.cmd === "save_variables");
+  expect(saveCall?.args).toEqual({
+    variables: [
+      { key: "baseUrl", value: "https://api.example.com" },
+      { key: "token", value: "secret-123" },
+    ],
+  });
+
+  // Reopening shows the persisted values
+  await page.getByRole("button", { name: "Variables…" }).click();
+  await expect(page.getByLabel("Variable key").nth(1)).toHaveValue("token");
+  await expect(page.getByLabel("Variable value").nth(1)).toHaveValue("secret-123");
+});
+
+test("imports a curl command into the editor", async ({ page }) => {
+  await installTauriMock(page, {
+    parseCurlResult: makeRequest({
+      id: "curl-parsed",
+      name: "",
+      method: "PUT",
+      url: "https://api.example.com/items/42",
+    }),
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Import curl…" }).click();
+  await page
+    .locator("textarea.command")
+    .fill("curl -X PUT 'https://api.example.com/items/42'");
+  await page.getByRole("button", { name: "Import request" }).click();
+
+  await expect(page.getByLabel("Method")).toHaveValue("PUT");
+  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/items/42");
+});
