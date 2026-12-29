@@ -152,6 +152,47 @@ test("adds and saves variables through the modal", async ({ page }) => {
   await expect(page.getByLabel("Variable value").nth(1)).toHaveValue("secret-123");
 });
 
+test("edits a JSON body in CodeMirror and autosaves it", async ({ page }) => {
+  const scratch = makeRequest({
+    id: "scratch-body",
+    name: "",
+    method: "POST",
+    url: "https://api.example.com/users",
+    body: {
+      kind: "json",
+      content: '{"enabled":true}',
+      fields: [],
+      multipartFields: [],
+    },
+  });
+  await installTauriMock(page, { scratch });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: /^Body/ }).click();
+  const editor = page.getByLabel("JSON body");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await expect(editor).toContainText('"enabled"');
+  await expect(editor).toContainText("true");
+
+  await page.getByRole("button", { name: "Format JSON" }).click();
+  await expect(editor).toContainText('"enabled": true');
+
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText('{"enabled":false}');
+
+  await expect
+    .poll(async () => {
+      const calls = await getMockCalls(page);
+      return calls.some(
+        (c) =>
+          c.cmd === "save_scratch" &&
+          (c.args.request as ApiRequest).body.content === '{"enabled":false}',
+      );
+    })
+    .toBeTruthy();
+});
+
 test("imports a curl command into the editor", async ({ page }) => {
   await installTauriMock(page, {
     parseCurlResult: makeRequest({

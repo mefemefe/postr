@@ -5,10 +5,9 @@ alternative to Postman for solo developers testing APIs. Send a request,
 read the response, get back to work. No accounts, no sync, no telemetry,
 no workspaces.
 
-> **Status: Phase 3 — variables, curl, history.** Requests also support
-> flat `{{variables}}` substitution at send time, curl import/export, and
-> an automatic history of the last 200 sends (request + response). Next:
-> CodeMirror editing and send cancellation (phase 4).
+> **Status: Phase 4 — CodeMirror body editor.** JSON and raw request
+> bodies now use CodeMirror for syntax highlighting and comfortable
+> editing. Send cancellation is next.
 
 ## Stack
 
