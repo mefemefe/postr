@@ -5,9 +5,10 @@ alternative to Postman for solo developers testing APIs. Send a request,
 read the response, get back to work. No accounts, no sync, no telemetry,
 no workspaces.
 
-> **Status: Phase 4 — CodeMirror and cancellation.** JSON and raw request
-> bodies use CodeMirror for syntax highlighting and comfortable editing,
-> and in-flight sends can be cancelled.
+> **Status: Phase 4 — CodeMirror, cancellation, and JSON lint.** JSON and
+> raw request bodies use CodeMirror for syntax highlighting and comfortable
+> editing (JSON bodies are also linted as you type), and in-flight sends
+> can be cancelled.
 
 ## Stack
 
