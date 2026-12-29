@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, Page, test } from "@playwright/test";
 import type { ApiRequest } from "../src/lib/types";
 import { getMockCalls, installTauriMock } from "./tauri-mock";
 
@@ -17,13 +17,18 @@ function makeRequest(overrides: Partial<ApiRequest> = {}): ApiRequest {
   };
 }
 
+//Constants-Locators
+export const methodSelector = (page: Page) => page.getByLabel("Method");
+export const URLBar = (page: Page) => page.getByLabel("URL");
+
+// TESTS
 test("boots in scratch mode when no requests exist", async ({ page }) => {
   await installTauriMock(page);
   await page.goto("/");
 
   await expect(page.getByText("No saved requests yet.")).toBeVisible();
   await expect(page.getByText(/Scratch request/)).toBeVisible();
-  await expect(page.getByLabel("URL")).toBeFocused();
+  await expect(URLBar(page)).toBeFocused();
 });
 
 test("sends a request, displays pretty response, and records history", async ({ page }) => {
@@ -41,8 +46,8 @@ test("sends a request, displays pretty response, and records history", async ({ 
   });
   await page.goto("/");
 
-  await page.getByLabel("Method").selectOption("POST");
-  await page.getByLabel("URL").fill("https://api.example.com/users");
+  await methodSelector(page).selectOption("POST");
+  await URLBar(page).fill("https://api.example.com/users");
   await page.getByRole("button", { name: "Send ▸" }).click();
 
   await expect(page.locator(".response .status")).toHaveText("201");
@@ -73,7 +78,7 @@ test("shows an error box when send_request fails", async ({ page }) => {
   });
   await page.goto("/");
 
-  await page.getByLabel("URL").fill("http://127.0.0.1:9999/nope");
+  await URLBar(page).fill("http://127.0.0.1:9999/nope");
   await page.getByRole("button", { name: "Send ▸" }).click();
 
   await expect(page.getByText("Request failed")).toBeVisible();
@@ -97,12 +102,12 @@ test("saves a scratch request, switches between requests, and deletes", async ({
   await page.goto("/");
 
   // App boots onto the existing request
-  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/health");
+  await expect(URLBar(page)).toHaveValue("https://api.example.com/health");
 
   // Start a new scratch request and save it
   await page.getByTitle("New request").click();
-  await page.getByLabel("Method").selectOption("POST");
-  await page.getByLabel("URL").fill("https://api.example.com/orders");
+  await methodSelector(page).selectOption("POST");
+  await URLBar(page).fill("https://api.example.com/orders");
   await page.getByRole("button", { name: "Save as…" }).click();
 
   const saveDialog = page.locator("form.modal");
@@ -114,7 +119,7 @@ test("saves a scratch request, switches between requests, and deletes", async ({
 
   // Switch back to existing request
   await page.locator(".sidebar .open", { hasText: "Health check" }).click();
-  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/health");
+  await expect(URLBar(page)).toHaveValue("https://api.example.com/health");
 
   // Delete "Create order" via inline confirmation
   await page.getByLabel("Delete Create order").click();
@@ -210,6 +215,6 @@ test("imports a curl command into the editor", async ({ page }) => {
     .fill("curl -X PUT 'https://api.example.com/items/42'");
   await page.getByRole("button", { name: "Import request" }).click();
 
-  await expect(page.getByLabel("Method")).toHaveValue("PUT");
-  await expect(page.getByLabel("URL")).toHaveValue("https://api.example.com/items/42");
+  await expect(methodSelector(page)).toHaveValue("PUT");
+  await expect(URLBar(page)).toHaveValue("https://api.example.com/items/42");
 });
