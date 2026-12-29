@@ -60,7 +60,8 @@ npm run tauri build  # release bundles into src-tauri/target/release/bundle/
 - Responses: status/duration/size, headers, pretty-or-raw body. Bodies over
   50 MB and binary payloads aren't previewed (binary can be saved as a file).
 - ⚠️ Requests, variables, and history (including tokens) live in plaintext
-  JSON files on your own machine. Don't commit or share them unredacted.
+  JSON files on your own machine (~/.local/share/dev.postr.app).
+  Don't commit or share them unredacted ⚠️.
 
 - **Variables:** one flat `{{key}}` list (Variables… in the sidebar),
   substituted in URL/headers/body/auth at send time. Unknown placeholders
