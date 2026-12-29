@@ -13,6 +13,7 @@ export interface TauriMockSeed {
   history?: HistoryEntry[];
   sendResponse?: ResponseData;
   sendError?: string | null;
+  hangSend?: boolean;
   parseCurlResult?: ApiRequest | null;
   parseCurlError?: string | null;
 }
@@ -49,6 +50,7 @@ export async function installTauriMock(
     history: seed.history ?? [],
     sendResponse: seed.sendResponse ?? DEFAULT_RESPONSE,
     sendError: seed.sendError ?? null,
+    hangSend: seed.hangSend ?? false,
     parseCurlResult: seed.parseCurlResult ?? null,
     parseCurlError: seed.parseCurlError ?? null,
   };
@@ -65,6 +67,7 @@ export async function installTauriMock(
     let variables: Variable[] = clone(init.variables);
     let history: HistoryEntry[] = clone(init.history);
     const calls: RecordedCall[] = [];
+    let pendingSendReject: ((error: Error) => void) | null = null;
 
     const toSummary = (r: ApiRequest) => ({
       id: r.id,
@@ -133,8 +136,18 @@ export async function installTauriMock(
           return `curl -X ${req.method} '${req.url}'`;
         }
         case "send_request": {
+          if (init.hangSend) {
+            return new Promise((_resolve, reject) => {
+              pendingSendReject = reject;
+            });
+          }
           if (init.sendError) throw new Error(init.sendError);
           return clone(init.sendResponse);
+        }
+        case "cancel_send": {
+          pendingSendReject?.(new Error("request cancelled"));
+          pendingSendReject = null;
+          return;
         }
         default:
           throw new Error(`Unmocked Tauri command: ${cmd}`);

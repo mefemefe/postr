@@ -22,9 +22,10 @@ serde_json = "1"
 # rustls (no OpenSSL system dependency) so CI builds stay simple on Linux.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "http2"] }
 base64 = "0.22"
+tokio = { version = "1", features = ["macros", "sync"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 # Local mock HTTP server for send_request integration tests (dev-only).
 wiremock = "0.6"
 # Throwaway directories for the storage seam tests; auto-cleaned on drop.

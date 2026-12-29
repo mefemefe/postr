@@ -13,6 +13,7 @@
     saveState,
     onchange,
     onSend,
+    onCancel,
     onSaveAs,
     onCopyCurl,
     responsePane,
@@ -23,6 +24,7 @@
     saveState: string;
     onchange: () => void;
     onSend: () => void;
+    onCancel: () => void;
     onSaveAs: (name: string) => void;
     onCopyCurl: () => Promise<void>;
     responsePane: Snippet;
@@ -116,8 +118,13 @@
         aria-label="URL"
         bind:this={urlInput}
       />
-      <button type="button" class="primary send" disabled={sending} onclick={onSend}>
-        {sending ? "Sending…" : "Send ▸"}
+      <button
+        type="button"
+        class="primary send"
+        title={sending ? "Cancel this send (Esc)" : undefined}
+        onclick={sending ? onCancel : onSend}
+      >
+        {sending ? "Cancel" : "Send ▸"}
       </button>
       <button type="button" disabled={sending} onclick={() => void copyCurl()}>
         {copiedCurl ? "Copied ✓" : "Copy curl"}

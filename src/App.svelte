@@ -43,6 +43,8 @@
   const editorKey = $derived(activeId ?? `scratch:${activeRequest?.id ?? "none"}`);
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeSendId: string | null = null;
+  let sendWasCancelled = false;
 
   // ----- loading / switching -----
 
@@ -190,10 +192,13 @@
   async function send() {
     if (sending || !activeRequest) return;
     await flushAutosave();
+    const sendId = crypto.randomUUID();
+    activeSendId = sendId;
+    sendWasCancelled = false;
     sending = true;
     sendError = null;
     try {
-      response = await api.sendRequest(cloneRequest(activeRequest));
+      response = await api.sendRequest(cloneRequest(activeRequest), sendId);
       // Record history best-effort: a failed history write must never
       // turn a successful send into an error.
       try {
@@ -211,9 +216,24 @@
       }
     } catch (e) {
       response = null;
-      sendError = String(e).replace(/^Error:\s*/, "");
+      if (!sendWasCancelled) {
+        sendError = String(e).replace(/^Error:\s*/, "");
+      }
     } finally {
       sending = false;
+      if (activeSendId === sendId) activeSendId = null;
+      sendWasCancelled = false;
+    }
+  }
+
+  async function cancelSend() {
+    if (!sending || !activeSendId) return;
+    const sendId = activeSendId;
+    sendWasCancelled = true;
+    try {
+      await api.cancelSend(sendId);
+    } catch {
+      if (activeSendId === sendId) sendWasCancelled = false;
     }
   }
 
@@ -290,10 +310,24 @@
     }
   }
 
-  // Ctrl/Cmd+Enter sends; Ctrl/Cmd+Shift+C copies the request as curl.
+  // Ctrl/Cmd+Enter sends; Esc cancels an in-flight send;
+  // Ctrl/Cmd+Shift+C copies the request as curl.
   $effect(() => {
     function onKeydown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      // Let CodeMirror consume Esc while its find panel is open; otherwise
+      // Esc means "cancel the send" everywhere else.
+      const editorSearchOpen =
+        event.target instanceof HTMLElement && event.target.closest(".cm-search") !== null;
+      if (
+        event.key === "Escape" &&
+        sending &&
+        !showVariables &&
+        !showCurlImport &&
+        !editorSearchOpen
+      ) {
+        event.preventDefault();
+        void cancelSend();
+      } else if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
         void send();
       } else if (
@@ -351,6 +385,7 @@
           {saveState}
           onchange={handleEditorChange}
           onSend={() => void send()}
+          onCancel={() => void cancelSend()}
           onSaveAs={(name) => void saveAs(name)}
           onCopyCurl={copyCurl}
         >

@@ -5,9 +5,9 @@ alternative to Postman for solo developers testing APIs. Send a request,
 read the response, get back to work. No accounts, no sync, no telemetry,
 no workspaces.
 
-> **Status: Phase 4 — CodeMirror body editor.** JSON and raw request
-> bodies now use CodeMirror for syntax highlighting and comfortable
-> editing. Send cancellation is next.
+> **Status: Phase 4 — CodeMirror and cancellation.** JSON and raw request
+> bodies use CodeMirror for syntax highlighting and comfortable editing,
+> and in-flight sends can be cancelled.
 
 ## Stack
 
@@ -42,7 +42,8 @@ npm run tauri build  # release bundles into src-tauri/target/release/bundle/
   share a single file. New requests start as a *scratch* request (autosaved
   separately) and join the list via “Save as…”.
 - Single-pane editing with autosave: named requests save themselves as you
-  type; no Save button, no dirty state. Ctrl/Cmd+Enter sends.
+  type; no Save button, no dirty state. Ctrl/Cmd+Enter sends; Esc cancels
+  an in-flight send.
 - Responses: status/duration/size, headers, pretty-or-raw body. Bodies over
   50 MB and binary payloads aren't previewed (binary can be saved as a file).
 - ⚠️ Requests, variables, and history (including tokens) live in plaintext

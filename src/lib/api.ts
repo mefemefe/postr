@@ -25,9 +25,9 @@ export const api = {
   parseCurl: (command: string) => invoke<ApiRequest>("parse_curl", { command }),
   generateCurl: (request: ApiRequest) => invoke<string>("generate_curl", { request }),
   // The backend times out at 30s, but if the IPC round-trip itself ever
-  // wedges, the UI must not sit on "Sending…" forever — race it with a
-  // slightly longer deadline and fail visibly instead.
-  sendRequest: async (request: ApiRequest): Promise<ResponseData> => {
+  // wedges, the UI must not sit in the sending state forever — race it with
+  // a slightly longer deadline and fail visibly instead.
+  sendRequest: async (request: ApiRequest, sendId: string): Promise<ResponseData> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -43,11 +43,12 @@ export const api = {
     });
     try {
       return await Promise.race([
-        invoke<ResponseData>("send_request", { request }),
+        invoke<ResponseData>("send_request", { sendId, request }),
         deadline,
       ]);
     } finally {
       clearTimeout(timer);
     }
   },
+  cancelSend: (sendId: string) => invoke<void>("cancel_send", { sendId }),
 };

@@ -1,12 +1,15 @@
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::multipart::{Form, Part};
+use tokio::sync::watch;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
 use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, ResponseData, Variable};
 
@@ -14,22 +17,85 @@ use crate::models::{ApiRequest, AuthKind, BodyKind, KvEntry, ResponseData, Varia
 const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 10;
+const REQUEST_CANCELLED: &str = "request cancelled";
+
+/// Cancellation flags for sends currently in flight, keyed by the
+/// frontend-generated `sendId`. The sender lives here for the whole send;
+/// `cancel_send` flips it, and the execute path races that flag.
+#[derive(Default)]
+pub struct InFlightSends {
+    by_id: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+impl InFlightSends {
+    fn register(&self, send_id: String) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        self.by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(send_id, tx);
+        rx
+    }
+
+    fn cancel(&self, send_id: &str) {
+        if let Some(tx) = self
+            .by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(send_id)
+        {
+            tx.send_modify(|cancelled| *cancelled = true);
+        }
+    }
+
+    fn unregister(&self, send_id: &str) {
+        self.by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(send_id);
+    }
+}
 
 /// Command entry point: resolve `{{variables}}` against the saved flat
 /// variable list, then execute. Substitution happens on a copy, so the
 /// caller's (and history's) request keeps its `{{placeholders}}`.
 #[tauri::command]
-pub async fn send_request(app: AppHandle, request: ApiRequest) -> Result<ResponseData, String> {
+pub async fn send_request(
+    app: AppHandle,
+    state: State<'_, InFlightSends>,
+    send_id: String,
+    request: ApiRequest,
+) -> Result<ResponseData, String> {
+    let cancelled = state.register(send_id.clone());
     let variables = crate::storage::load_variables(app).unwrap_or_else(|e| {
         eprintln!("send: could not load variables, continuing without them: {e}");
         Vec::new()
     });
     let mut resolved = request;
     apply_variables(&mut resolved, &variables);
-    execute_request(&resolved).await
+
+    let result = execute_request_cancellable(&resolved, Some(cancelled)).await;
+    state.unregister(&send_id);
+    result
 }
 
+/// Ask the in-flight send with this ID to stop. Unknown or already-finished
+/// IDs are ignored, so cancelling twice (or slightly too late) is harmless.
+#[tauri::command]
+pub fn cancel_send(state: State<'_, InFlightSends>, send_id: String) {
+    state.cancel(&send_id);
+}
+
+/// Non-cancellable convenience used by the integration tests below.
+#[cfg(test)]
 pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData, String> {
+    execute_request_cancellable(request, None).await
+}
+
+async fn execute_request_cancellable(
+    request: &ApiRequest,
+    mut cancelled: Option<watch::Receiver<bool>>,
+) -> Result<ResponseData, String> {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
@@ -43,10 +109,15 @@ pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData
     eprintln!("send: {} {}", request.method, request.url.trim());
 
     let started = Instant::now();
-    let response = built
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
+    let response = match &mut cancelled {
+        Some(rx) => tokio::select! {
+            biased;
+            _ = wait_for_cancel(rx) => return Err(REQUEST_CANCELLED.to_string()),
+            response = built.send() => response,
+        },
+        None => built.send().await,
+    }
+    .map_err(|e| format!("request failed: {e}"))?;
     eprintln!("send: response received, reading body…");
     let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -66,10 +137,15 @@ pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("could not read response body: {e}"))?;
+    let bytes = match &mut cancelled {
+        Some(rx) => tokio::select! {
+            biased;
+            _ = wait_for_cancel(rx) => return Err(REQUEST_CANCELLED.to_string()),
+            bytes = response.bytes() => bytes,
+        },
+        None => response.bytes().await,
+    }
+    .map_err(|e| format!("could not read response body: {e}"))?;
     let size_bytes = bytes.len() as u64;
     eprintln!("send: body read ({size_bytes} bytes)");
 
@@ -90,6 +166,17 @@ pub(crate) async fn execute_request(request: &ApiRequest) -> Result<ResponseData
         content_type,
         too_large,
     })
+}
+
+/// Resolve when the cancellation flag flips (or its sender goes away).
+/// Checking the current value first means a cancel that raced ahead of the
+/// send is still honoured when this is polled.
+async fn wait_for_cancel(cancelled: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancelled.borrow() || cancelled.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Replace `{{key}}` / `{{ key }}` placeholders everywhere a request can
@@ -907,6 +994,41 @@ mod tests {
 
         let err = execute_request(&request).await.unwrap_err();
         assert!(err.contains("request failed"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn cancellation_aborts_a_slow_send() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/slow"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(5))
+                    .set_body_string("late"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut request = sample_request();
+        request.method = "GET".to_string();
+        request.url = format!("{}/slow", server.uri());
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let send =
+            tokio::spawn(
+                async move { execute_request_cancellable(&request, Some(cancel_rx)).await },
+            );
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel_tx.send_modify(|cancelled| *cancelled = true);
+
+        let result = tokio::time::timeout(Duration::from_secs(1), send)
+            .await
+            .expect("cancellation should abort the send promptly")
+            .expect("send task should finish")
+            .unwrap_err();
+        assert_eq!(result, REQUEST_CANCELLED);
     }
 
     #[test]

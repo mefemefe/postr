@@ -6,6 +6,7 @@ mod storage;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(http_client::InFlightSends::default())
         .invoke_handler(tauri::generate_handler![
             storage::list_requests,
             storage::load_request,
@@ -22,6 +23,7 @@ pub fn run() {
             curl::parse_curl,
             curl::generate_curl,
             http_client::send_request,
+            http_client::cancel_send,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
