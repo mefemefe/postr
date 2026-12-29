@@ -5,10 +5,10 @@ alternative to Postman for solo developers testing APIs. Send a request,
 read the response, get back to work. No accounts, no sync, no telemetry,
 no workspaces.
 
-> **Status: Phase 4 — CodeMirror, cancellation, and JSON lint.** JSON and
-> raw request bodies use CodeMirror for syntax highlighting and comfortable
-> editing (JSON bodies are also linted as you type), and in-flight sends
-> can be cancelled.
+> **Status: 0.1.0 — first release (Linux x64).** Core loop, variables,
+> curl import/export, history, CodeMirror body editing with JSON lint,
+> and cancellable sends. See [Download](#download) below; macOS/Windows
+> builds are planned for a later release.
 
 ## Stack
 
@@ -16,6 +16,18 @@ no workspaces.
 - **Frontend:** Svelte 5 + TypeScript + Vite (plain SPA, no SvelteKit)
 - **HTTP (phase 2+):** Rust `reqwest` behind a Tauri command — no CORS, one
   behaviour on Linux/macOS/Windows
+
+## Download
+
+Linux x64 builds are on [GitHub Releases](https://github.com/mefemefe/postr/releases):
+
+- **Debian/Ubuntu:** `sudo apt install ./postr_*_amd64.deb`
+- **Fedora/RHEL:** `sudo dnf install ./postr-*.rpm`
+- **Portable:** extract `postr_*_linux-x64.tar.gz` and run `./postr`
+  (needs `libwebkit2gtk-4.1-0` and `libgtk-3-0` installed)
+
+Verify any download with `sha256sum -c SHA256SUMS.txt`. The packages are
+unsigned; installing a locally downloaded `.deb`/`.rpm` works regardless.
 
 ## Run it
 
@@ -76,10 +88,11 @@ Bypass in a pinch with `git commit --no-verify`.
 ## CI
 
 `.github/workflows/ci.yml` runs a fast Ubuntu gate on every push/PR
-(`svelte-check`, `cargo fmt`/`clippy`, `cargo test`). While pre-release
-there are no release-bundle builds in CI — they dominated PR time for
-little signal beyond the phase-1 packaging spike, and will be re-added
-before the first release. Linux ships `.deb`/`.rpm` only
-(`src-tauri/tauri.linux.conf.json`): an AppImage would bundle
-WebKitGTK/GTK and reach ~200 MB, while the packages depend on the system
-webview libraries instead (≈3 MB downloads, like the other platforms).
+(`svelte-check`, `cargo fmt`/`clippy`, `cargo test`) — release bundles are
+kept out so PRs stay fast. Pushing a `v*` tag instead runs
+`.github/workflows/release.yml`: the same gate, then a Linux build that
+creates a *draft* GitHub Release (`.deb`/`.rpm` plus a portable binary
+tarball, with `SHA256SUMS.txt`) for manual smoke-testing and publishing.
+Linux ships `.deb`/`.rpm` only (`src-tauri/tauri.linux.conf.json`): an
+AppImage would bundle WebKitGTK/GTK and reach ~200 MB, while the packages
+depend on the system webview libraries instead (≈3 MB downloads).

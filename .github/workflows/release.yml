@@ -1,0 +1,140 @@
+name: release
+
+# Linux-only for 0.1.0. Pushing a `v*` tag runs the same fast gate as CI,
+# builds the deb/rpm bundles plus a portable binary tarball, and creates a
+# *draft* GitHub Release with the assets attached. A human smoke-tests the
+# downloads and publishes the draft — nothing goes public automatically.
+# macOS/Windows legs can be re-added from the preserved multi-OS build job
+# on `backup/ci-build-job` when those releases happen.
+
+on:
+  push:
+    tags: ["v*"]
+
+# Creating/publishing the release needs write; this workflow never runs on
+# PRs, so the read-only CI permissions elsewhere stay as they are.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check frontend
+        run: npm run check
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Lint Rust
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  build-linux:
+    name: build (linux-x64)
+    needs: test
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # tauri.linux.conf.json restricts Linux bundles to deb+rpm (no
+      # ~200 MB AppImage); the raw binary is staged separately below.
+      - name: Build frontend + Tauri bundles
+        run: npm run tauri build -- --target x86_64-unknown-linux-gnu
+
+      - name: Stage release assets
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          bundle_dir="src-tauri/target/x86_64-unknown-linux-gnu/release/bundle"
+          staging="release-assets"
+          mkdir -p "$staging"
+          cp "$bundle_dir"/deb/*.deb "$bundle_dir"/rpm/*.rpm "$staging"/
+          tar -czf "$staging/postr_${version}_linux-x64.tar.gz" \
+            -C src-tauri/target/x86_64-unknown-linux-gnu/release postr
+          (cd "$staging" && sha256sum postr* > SHA256SUMS.txt)
+          ls -lh "$staging"
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          name: postr ${{ github.ref_name }}
+          body: |
+            First release of postr — a simple, comfortable local HTTP client.
+            Linux x64 only for now; macOS/Windows builds are planned later.
+
+            ## Downloads
+
+            - `*_amd64.deb` — Debian/Ubuntu: `sudo apt install ./postr_*_amd64.deb`
+            - `*.rpm` — Fedora/RHEL: `sudo dnf install ./postr-*.rpm`
+            - `*_linux-x64.tar.gz` — portable binary: extract, install `libwebkit2gtk-4.1-0` + `libgtk-3-0` if needed, then run `./postr`
+
+            Verify any download with `sha256sum -c SHA256SUMS.txt`.
+
+            Requests, variables, and history are stored as plaintext JSON in the OS app-data directory — see the README warning before sharing those files.
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

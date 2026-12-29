@@ -1,10 +1,10 @@
 name: ci
 
-# Pre-release CI: type-check the frontend and run the Rust tests on Ubuntu.
-# The 3-OS release-bundle builds were removed for now — they dominated PR
-# time for little signal beyond the phase-1 packaging spike. Re-add them
-# before the first release; the removed job is preserved on the
-# `backup/ci-build-job` branch (tip 3a99206) and in git history.
+# Fast PR gate: type-check the frontend and run the Rust tests on Ubuntu.
+# Release bundles are built only by release.yml on `v*` tags (Linux for
+# 0.1.0) — keeping them out of PRs preserves the fast signal here. The old
+# multi-OS build job is preserved on `backup/ci-build-job` (tip 3a99206)
+# for when macOS/Windows releases are added.
 
 on:
   push:
