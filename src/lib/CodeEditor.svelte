@@ -1,6 +1,12 @@
 <script lang="ts">
   import { json } from "@codemirror/lang-json";
-  import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+  import {
+    HighlightStyle,
+    ensureSyntaxTree,
+    syntaxHighlighting,
+    syntaxTree,
+  } from "@codemirror/language";
+  import { linter, lintGutter } from "@codemirror/lint";
   import { Compartment, EditorState, type Extension } from "@codemirror/state";
   import {
     EditorView,
@@ -38,6 +44,42 @@
     { tag: [tags.bool, tags.null], color: "var(--cm-literal)" },
     { tag: tags.punctuation, color: "var(--cm-punctuation)" },
   ]);
+
+  // An empty editor is a starting point, not invalid JSON to flag.
+  // JSON.parse decides validity and supplies the message, but its error
+  // position is not available in every webview, so locate the first parser
+  // error in the syntax tree instead. Zero-width errors are widened to one
+  // character so the diagnostic underline is visible.
+  const jsonLinter = linter((view) => {
+    const text = view.state.doc.toString();
+    if (!text.trim()) return [];
+
+    try {
+      JSON.parse(text);
+      return [];
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+
+      let from = 0;
+      let to = 0;
+      const tree =
+        ensureSyntaxTree(view.state, text.length, 250) ?? syntaxTree(view.state);
+      const cursor = tree.cursor();
+      do {
+        if (cursor.type.isError) {
+          from = cursor.from;
+          to = cursor.to;
+          break;
+        }
+      } while (cursor.next());
+
+      if (from === to) {
+        if (to < text.length) to += 1;
+        else from = Math.max(0, to - 1);
+      }
+      return [{ from, to, message: e.message, severity: "error" as const }];
+    }
+  });
 
   const editorTheme = EditorView.theme(
     {
@@ -85,7 +127,7 @@
 
   function modeExtensions(): Extension[] {
     return [
-      ...(language === "json" ? [json()] : []),
+      ...(language === "json" ? [json(), lintGutter(), jsonLinter] : []),
       EditorView.contentAttributes.of({
         "aria-label": label,
         spellcheck: "false",

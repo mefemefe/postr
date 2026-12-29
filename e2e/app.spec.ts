@@ -229,6 +229,28 @@ test("edits a JSON body in CodeMirror and autosaves it", async ({ page }) => {
     .toBeTruthy();
 });
 
+test("flags invalid JSON in CodeMirror without flagging an empty body", async ({ page }) => {
+  await installTauriMock(page);
+  await page.goto("/");
+
+  await page.getByRole("button", { name: /^Body/ }).click();
+  await page.getByRole("button", { name: "JSON", exact: true }).click();
+
+  const editor = page.getByLabel("JSON body");
+  await expect(editor).toBeVisible();
+  // Past the linter's initial delay: empty is a starting point, not an error.
+  await page.waitForTimeout(1000);
+  await expect(page.locator(".cm-lintRange-error")).toHaveCount(0);
+
+  await editor.click();
+  await page.keyboard.insertText('{"enabled":}');
+  await expect(page.locator(".cm-lintRange-error")).toHaveCount(1);
+
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText('{"enabled":true}');
+  await expect(page.locator(".cm-lintRange-error")).toHaveCount(0);
+});
+
 test("imports a curl command into the editor", async ({ page }) => {
   await installTauriMock(page, {
     parseCurlResult: makeRequest({
