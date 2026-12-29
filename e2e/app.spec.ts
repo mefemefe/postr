@@ -85,6 +85,37 @@ test("shows an error box when send_request fails", async ({ page }) => {
   await expect(page.getByText("connection refused")).toBeVisible();
 });
 
+test("cancels an in-flight send without showing an error", async ({ page }) => {
+  await installTauriMock(page, { hangSend: true });
+  await page.goto("/");
+
+  await URLBar(page).fill("https://api.example.com/slow");
+  await page.getByRole("button", { name: "Send ▸" }).click();
+
+  const cancel = page.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeVisible();
+  await cancel.click();
+
+  await expect(page.getByRole("button", { name: "Send ▸" })).toBeVisible();
+  await expect(page.getByText("Request failed")).toHaveCount(0);
+  await expect(page.getByText("Send a request to see the response here.")).toBeVisible();
+
+  // Esc is the keyboard path to the same cancellation.
+  await page.getByRole("button", { name: "Send ▸" }).click();
+  await expect(cancel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Send ▸" })).toBeVisible();
+  await expect(page.getByText("Request failed")).toHaveCount(0);
+
+  const calls = await getMockCalls(page);
+  const sendCalls = calls.filter((c) => c.cmd === "send_request");
+  const cancelCalls = calls.filter((c) => c.cmd === "cancel_send");
+  expect(sendCalls).toHaveLength(2);
+  expect(cancelCalls).toHaveLength(2);
+  expect(cancelCalls[0]?.args.sendId).toBe(sendCalls[0]?.args.sendId);
+  expect(cancelCalls[1]?.args.sendId).toBe(sendCalls[1]?.args.sendId);
+});
+
 test("saves a scratch request, switches between requests, and deletes", async ({ page }) => {
   const existing = makeRequest({
     id: "existing-1",
