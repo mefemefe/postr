@@ -310,6 +310,7 @@ mod tests {
         let variables = vec![Variable {
             key: "baseUrl".to_string(),
             value: "https://x.dev".to_string(),
+            secret: false,
         }];
         write_json_atomic(&path, &variables).unwrap();
 
@@ -413,6 +414,7 @@ mod tests {
         let variables = vec![Variable {
             key: "baseUrl".to_string(),
             value: "https://x.dev".to_string(),
+            secret: false,
         }];
         write_json_atomic(&path, &variables).unwrap();
 

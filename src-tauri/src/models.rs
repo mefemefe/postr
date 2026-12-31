@@ -140,6 +140,10 @@ pub struct RequestSummary {
 pub struct Variable {
     pub key: String,
     pub value: String,
+    /// Visual-only flag: the frontend masks secret values on screen.
+    /// It is not encryption — the value is still stored in plaintext.
+    #[serde(default)]
+    pub secret: bool,
 }
 
 /// What the frontend shows after a send. Binary bodies travel base64;
@@ -291,18 +295,25 @@ mod tests {
         assert!(!serialized.contains("duration_ms"), "{serialized}");
     }
 
-    /// Variables are a flat `[{key, value}]` list on the wire; the frontend
-    /// edits them directly, so the shape must not drift.
+    /// Variables are a flat `[{key, value, secret}]` list on the wire; the
+    /// frontend edits them directly, so the shape must not drift. Files
+    /// written before `secret` existed lack the field and default to false.
     #[test]
     fn variable_json_is_a_flat_key_value_pair() {
         let parsed: Vec<Variable> =
             serde_json::from_str(r#"[{"key": "baseUrl", "value": "https://x.dev"}]"#).unwrap();
         assert_eq!(parsed[0].key, "baseUrl");
         assert_eq!(parsed[0].value, "https://x.dev");
+        assert!(!parsed[0].secret);
         assert_eq!(
             serde_json::to_string(&parsed).unwrap(),
-            r#"[{"key":"baseUrl","value":"https://x.dev"}]"#
+            r#"[{"key":"baseUrl","value":"https://x.dev","secret":false}]"#
         );
+
+        let secret: Vec<Variable> =
+            serde_json::from_str(r#"[{"key": "token", "value": "s3cret", "secret": true}]"#)
+                .unwrap();
+        assert!(secret[0].secret);
     }
 
     /// History entries embed the *unsubstituted* request plus the response;

@@ -17,12 +17,34 @@
   // Edit a draft; nothing persists until Save. (untrack: snapshot at open)
   let draft = $state<Variable[]>(untrack(() => cloneRequest(variables)));
 
+  // Row indexes whose secret value is currently revealed. Visual only:
+  // the real value always lives in the draft (and, on save, on disk).
+  let revealed = $state<ReadonlySet<number>>(new Set());
+
+  function toggleRevealed(index: number) {
+    const next = new Set(revealed);
+    if (next.has(index)) next.delete(index);
+    else next.add(index);
+    revealed = next;
+  }
+
+  function setSecret(index: number, secret: boolean) {
+    draft[index].secret = secret;
+    // Unflagging unmasks the value anyway; drop any stale reveal state so
+    // re-flagging the row starts masked again.
+    if (!secret && revealed.has(index)) toggleRevealed(index);
+  }
+
   function addRow() {
-    draft = [...draft, { key: "", value: "" }];
+    draft = [...draft, { key: "", value: "", secret: false }];
   }
 
   function removeRow(index: number) {
     draft = draft.filter((_, i) => i !== index);
+    // Keep reveal state attached to its row after the indexes shift.
+    revealed = new Set(
+      [...revealed].filter((i) => i !== index).map((i) => (i > index ? i - 1 : i)),
+    );
   }
 
   function save() {
@@ -48,12 +70,28 @@
           aria-label="Variable key"
         />
         <input
-          type="text"
+          type={variable.secret && !revealed.has(i) ? "password" : "text"}
           bind:value={variable.value}
           placeholder="value"
           class="value"
           aria-label="Variable value"
         />
+        <input
+          type="checkbox"
+          checked={variable.secret}
+          onchange={(event) => setSecret(i, event.currentTarget.checked)}
+          title="Secret — hide the value on screen"
+          aria-label="Secret variable"
+        />
+        {#if variable.secret}
+          <button
+            type="button"
+            class="reveal"
+            onclick={() => toggleRevealed(i)}
+            aria-label={revealed.has(i) ? "Hide variable value" : "Show variable value"}
+            >{revealed.has(i) ? "Hide" : "Show"}</button
+          >
+        {/if}
         <button
           type="button"
           class="remove"
@@ -66,8 +104,9 @@
   </div>
 
   <p class="warning">
-    Stored in plain text in <code>variables.json</code> on this machine —
-    don't commit or share files containing tokens.
+    Secret variables are hidden on screen (Show reveals them), but still stored
+    in plain text in <code>variables.json</code> on this machine — don't commit
+    or share files containing tokens.
   </p>
 
   <div class="actions">
@@ -107,6 +146,11 @@
 
   .value {
     flex: 2;
+  }
+
+  .reveal {
+    flex-shrink: 0;
+    font-size: 0.8rem;
   }
 
   .remove {
