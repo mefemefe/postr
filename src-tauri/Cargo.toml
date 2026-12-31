@@ -1,6 +1,6 @@
 [package]
 name = "postr"
-version = "0.1.0"
+version = "0.1.1"
 description = "A simple, comfortable local HTTP client"
 authors = ["postr contributors"]
 edition = "2024"

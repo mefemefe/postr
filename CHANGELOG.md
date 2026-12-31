@@ -4,6 +4,17 @@ All notable changes to postr are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-31
+
+### Added
+
+- Variables can be flagged secret in the Variables modal: the value is
+  masked on screen with a Show/Hide toggle, so tokens don't appear in
+  screenshots or screenshares. Masking is visual only — values are still
+  stored in plain text in `variables.json`.
+- Bearer tokens and Basic-auth passwords in the auth editor are likewise
+  masked with a Show/Hide toggle.
+
 ## [0.1.0] - 2026-12-29
 
 First release. Linux x64 only for now (macOS/Windows planned later),
