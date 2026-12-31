@@ -160,7 +160,7 @@ test("saves a scratch request, switches between requests, and deletes", async ({
 
 test("adds and saves variables through the modal", async ({ page }) => {
   await installTauriMock(page, {
-    variables: [{ key: "baseUrl", value: "https://api.example.com" }],
+    variables: [{ key: "baseUrl", value: "https://api.example.com", secret: false }],
   });
   await page.goto("/");
 
@@ -171,21 +171,32 @@ test("adds and saves variables through the modal", async ({ page }) => {
   const values = page.getByLabel("Variable value");
   await keys.nth(1).fill("token");
   await values.nth(1).fill("secret-123");
+
+  // Flagging it secret masks the value; Show/Hide toggles the masking.
+  await page.getByLabel("Secret variable").nth(1).check();
+  await expect(values.nth(1)).toHaveAttribute("type", "password");
+  await page.getByRole("button", { name: "Show variable value" }).click();
+  await expect(values.nth(1)).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Hide variable value" }).click();
+  await expect(values.nth(1)).toHaveAttribute("type", "password");
+
   await page.getByRole("button", { name: "Save variables" }).click();
 
   const calls = await getMockCalls(page);
   const saveCall = calls.find((c) => c.cmd === "save_variables");
   expect(saveCall?.args).toEqual({
     variables: [
-      { key: "baseUrl", value: "https://api.example.com" },
-      { key: "token", value: "secret-123" },
+      { key: "baseUrl", value: "https://api.example.com", secret: false },
+      { key: "token", value: "secret-123", secret: true },
     ],
   });
 
-  // Reopening shows the persisted values
+  // Reopening shows the persisted values, with the secret masked again
   await page.getByRole("button", { name: "Variables…" }).click();
   await expect(page.getByLabel("Variable key").nth(1)).toHaveValue("token");
   await expect(page.getByLabel("Variable value").nth(1)).toHaveValue("secret-123");
+  await expect(page.getByLabel("Variable value").nth(1)).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("Variable value").nth(0)).toHaveAttribute("type", "text");
 });
 
 test("edits a JSON body in CodeMirror and autosaves it", async ({ page }) => {

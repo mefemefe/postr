@@ -55,6 +55,7 @@ export interface RequestSummary {
 export interface Variable {
   key: string;
   value: string;
+  secret: boolean;
 }
 
 export interface ResponseData {

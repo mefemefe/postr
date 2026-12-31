@@ -1140,10 +1140,12 @@ mod tests {
                 Variable {
                     key: "baseUrl".to_string(),
                     value: "https://api.example.com".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "token".to_string(),
                     value: "s3cret".to_string(),
+                    secret: false,
                 },
             ],
         );
@@ -1196,22 +1198,27 @@ mod tests {
                 Variable {
                     key: "p_key".to_string(),
                     value: "page".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "p_value".to_string(),
                     value: "2".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "mk".to_string(),
                     value: "note".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "mv".to_string(),
                     value: "hi".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "fname".to_string(),
                     value: "notes.txt".to_string(),
+                    secret: false,
                 },
             ],
         );
@@ -1247,6 +1254,7 @@ mod tests {
             &[Variable {
                 key: "token".to_string(),
                 value: "s3cret".to_string(),
+                secret: false,
             }],
         );
 
@@ -1275,10 +1283,12 @@ mod tests {
                 Variable {
                     key: "user".to_string(),
                     value: "alice".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "pass".to_string(),
                     value: "s3cret".to_string(),
+                    secret: false,
                 },
             ],
         );
@@ -1298,10 +1308,12 @@ mod tests {
                 Variable {
                     key: String::new(),
                     value: "boom".to_string(),
+                    secret: false,
                 },
                 Variable {
                     key: "host".to_string(),
                     value: "api.example.com".to_string(),
+                    secret: false,
                 },
             ],
         );
@@ -1320,6 +1332,7 @@ mod tests {
             &[Variable {
                 key: "x".to_string(),
                 value: "{{x}}".to_string(),
+                secret: false,
             }],
         );
 
@@ -1336,10 +1349,12 @@ mod tests {
         let greeting = Variable {
             key: "greeting".to_string(),
             value: "{{name}}".to_string(),
+            secret: false,
         };
         let name = Variable {
             key: "name".to_string(),
             value: "world".to_string(),
+            secret: false,
         };
 
         let mut first = sample_request();
